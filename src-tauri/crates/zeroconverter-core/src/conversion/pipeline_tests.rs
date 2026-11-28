@@ -480,7 +480,12 @@ async fn overwrite_still_replaces_a_file_from_before_the_batch() {
 
     let written = run_in_batch(&pipeline, &manager, "b1", input.path(), out.path()).await;
 
-    assert_eq!(Path::new(&written), old);
+    // Same file, compared as resolved paths: the temp folder can be reported
+    // in its short 8.3 form (`RUNNER~1`) on one side and long on the other.
+    assert_eq!(
+        std::fs::canonicalize(&written).unwrap(),
+        std::fs::canonicalize(&old).unwrap()
+    );
     assert_eq!(std::fs::read(&old).unwrap(), b"mock-output-data");
 }
 
