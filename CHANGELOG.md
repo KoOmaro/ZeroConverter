@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 ### Fixed
 
+- Downloading FFmpeg failed with "This FFmpeg build is no longer offered for download" (#13). When the pinned build has been removed upstream, the app now downloads the current LGPL 8.1 build from FFmpeg-Builds and checks it against the SHA-256 published with it.
 - With Overwrite on, converting two files with the same name into one folder no longer replaces the first result; the second is saved as `name (1)`.
 - Convert no longer converts a batch twice when clicked twice quickly, and files added while the app asks to download FFmpeg (or while a batch is being sent) stay in the list instead of disappearing.
 - Files that were still being read when Convert was pressed are no longer removed from the list without being converted; they stay for the next Convert.
@@ -34,6 +35,10 @@
 - Renaming hundreds of files at once converts them a few at a time on a fixed number of threads; quitting during a burst gives the waiting files their names back.
 - If the options window cannot open, or the app quits while it is waiting, the file gets its old name back instead of staying named `….webp+`.
 - Renames outside the Desktop no longer ask Explorer for icon positions (may help #5).
+- Renaming many files at once (Explorer, PowerRename) no longer shows "cannot be read" warnings for files that converted fine, and no longer holds up later renames for a minute or more.
+- A burst of renames shows the first card and then one card with how many more were converted, instead of one card per file.
+- Renames made with PowerToys PowerRename are recognised in added folders.
+- `photo.webp@20000+` opens the options window and explains the allowed range, instead of leaving the name as typed.
 
 ### Changed
 
