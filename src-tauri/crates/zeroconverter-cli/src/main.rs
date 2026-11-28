@@ -290,6 +290,7 @@ fn capabilities(registry: &ConverterRegistry) -> Value {
                     "read": d.can_read,
                     "write": d.can_write,
                     "options": handler.output_options(d.id),
+                    "needs_ffmpeg": handler.needs_ffmpeg(d.id),
                 })
             })
             .collect();
@@ -318,12 +319,32 @@ fn capabilities(registry: &ConverterRegistry) -> Value {
                 "temp_cleanup": "removed when the item ends; a finished output is renamed into place",
             },
             "child_processes": [
-                { "program": "ffmpeg", "families": ["video"] },
-                { "program": "ffprobe", "families": ["video"] },
+                { "program": "ffmpeg", "families": ["video"], "also_for": ffmpeg_also_for(registry) },
+                { "program": "ffprobe", "families": ["video"], "also_for": ffmpeg_also_for(registry) },
             ],
             "reads_env": ["APPDATA", "PATH", "ZC_FFMPEG_DIR", "LOCALAPPDATA", "SCOOP", "USERPROFILE", "ChocolateyInstall", "ProgramData"],
         },
     })
+}
+
+/// Outputs outside the video family that also start FFmpeg and ffprobe (M4A
+/// and AAC audio), from the engine's `needs_ffmpeg`. `families` keeps only
+/// `video`: most audio never starts a program.
+fn ffmpeg_also_for(registry: &ConverterRegistry) -> Value {
+    let entries: Vec<Value> = [("image", AssetFamily::Image), ("audio", AssetFamily::Audio)]
+        .into_iter()
+        .filter_map(|(name, family)| {
+            let handler = registry.get_handler(&family)?;
+            let formats: Vec<&str> = handler
+                .format_descriptors()
+                .iter()
+                .filter(|d| d.can_write && handler.needs_ffmpeg(d.id))
+                .map(|d| d.id)
+                .collect();
+            (!formats.is_empty()).then(|| json!({ "family": name, "output_formats": formats }))
+        })
+        .collect();
+    Value::Array(entries)
 }
 
 /// Keys accepted in `options`, per family, summarised from what each
@@ -432,7 +453,9 @@ impl Names {
         } else if self.taken.insert(name_key(path)) {
             OutputReservationAttempt::Reserved
         } else {
-            OutputReservationAttempt::AlreadyReserved
+            // Taken by an earlier item of this job (nothing else reserves in the
+            // CLI): the engine then picks `name (1).ext`, overwrite or not.
+            OutputReservationAttempt::Protected
         }
     }
 

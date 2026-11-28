@@ -86,7 +86,7 @@ fn decode(path: &Path) -> Result<DynamicImage, AppError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::conversion::traits::ConverterHandler;
     use crate::conversion::types::{AssetFamily, ConversionRequest, OutputFormat};
@@ -95,7 +95,7 @@ mod tests {
     // 4x4 self-generated RGB gradient, converted from PPM to JXL using
     // FFmpeg/libjxl (ffmpeg -i input.ppm -frames:v 1 -c:v libjxl -effort 1 input.jxl).
     // No third-party sample or redistributed copyrighted test asset.
-    const JXL_FIXTURE: &[u8] = &[
+    pub(crate) const JXL_FIXTURE: &[u8] = &[
         0xff, 0x0a, 0x18, 0x90, 0x01, 0x00, 0x13, 0x08, 0x01, 0x00, 0x88, 0x01, 0x67, 0x13, 0x28,
         0x01, 0x00, 0x50, 0xa1, 0x32, 0xca, 0xb8, 0xc1, 0xcb, 0xb9, 0x9e, 0x2f, 0x3f, 0x74, 0x58,
         0x4c, 0xdb, 0xb8, 0xce, 0xd0, 0x56, 0xdb, 0x16, 0x96, 0x24, 0x8a, 0x8c, 0x63, 0x93, 0x74,

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { pathToFileURL } from 'url';
+import { isMain } from './is-main.mjs';
 
 const srcDir = path.join(process.cwd(), 'src');
 
@@ -132,6 +132,6 @@ function main() {
   console.log("✅ All frontend boundary checks passed.");
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main();
 }

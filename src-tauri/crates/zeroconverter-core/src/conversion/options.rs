@@ -204,6 +204,30 @@ impl Serialize for OptionSpec {
     }
 }
 
+/// Keys every request may carry whatever the target: they belong to the job
+/// (`ConversionRequest::overwrite`, `ConversionRequest::large_confirmed`),
+/// not to an encoder.
+pub const REQUEST_KEYS: &[&str] = &["overwrite", "confirm_large"];
+
+/// The options with only the keys `specs` declares, plus [`REQUEST_KEYS`].
+/// A key the target does not declare is ignored, as documented, instead of
+/// being checked (or read) by a family that has no use for it. A value that
+/// is not an object is passed on unchanged, so the family still reports it
+/// as invalid.
+pub fn declared_only(options: &serde_json::Value, specs: &[&OptionSpec]) -> serde_json::Value {
+    match options {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .filter(|(key, _)| {
+                    REQUEST_KEYS.contains(&key.as_str()) || specs.iter().any(|s| s.key == *key)
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod spec_tests {
     //! Shared checks that a family's specs and its validation agree.

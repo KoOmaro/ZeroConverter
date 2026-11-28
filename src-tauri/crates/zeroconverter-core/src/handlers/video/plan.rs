@@ -92,12 +92,21 @@ pub struct ContainerPlan {
     pub video_encoder: Option<String>,
     pub audio_reencoded: u32,
     pub subs_converted: u32,
+    /// The subtitle codec converted tracks are written as (one per target).
+    pub subs_converted_to: Option<&'static str>,
     /// Human-readable list of what could not be carried over.
     pub dropped: Vec<String>,
 }
 
 impl ContainerPlan {
+    /// Every stream goes over as it is, subtitles included.
     pub fn is_pure_copy(&self) -> bool {
+        self.copies_picture_and_sound() && self.subs_converted == 0
+    }
+
+    /// Video and audio are copied (subtitles may still be converted, which
+    /// is quick): what the progress label says.
+    pub fn copies_picture_and_sound(&self) -> bool {
         self.video_encoder.is_none() && self.audio_reencoded == 0
     }
 }
@@ -253,6 +262,7 @@ pub fn plan_container(
                 maps.extend(["-map".into(), format!("0:{}", s.index)]);
                 codec_args.extend([format!("-c:s:{sub_out}"), to.into()]);
                 plan.subs_converted += 1;
+                plan.subs_converted_to = Some(to);
                 sub_out += 1;
             }
             SubAction::Drop => plan.dropped.push(format!("{} subtitles", s.codec)),
@@ -383,6 +393,87 @@ pub const GIF_BASE: &str = "fps=15,scale='min(480,iw)':-1:flags=lanczos";
 /// Refuse absurd GIFs: they are enormous and rarely what was meant.
 pub const GIF_MAX_SECONDS: f64 = 300.0;
 
+/// GIF pass 1: the palette, from source stream `index` (the main video).
+/// Named explicitly: a bare `-vf` lets FFmpeg pick a stream itself, which
+/// can be another video track than the one the frames come from.
+pub fn gif_palette_args(index: u32) -> Vec<String> {
+    vec![
+        "-an".into(),
+        "-map".into(),
+        format!("0:{index}"),
+        "-vf".into(),
+        format!("{GIF_BASE},palettegen=stats_mode=diff"),
+        "-t".into(),
+        GIF_MAX_SECONDS.to_string(),
+        "-update".into(),
+        "1".into(),
+        "-f".into(),
+        "image2".into(),
+    ]
+}
+
+/// GIF pass 2: the frames, from the same source stream `index`, with the
+/// palette (`palette`, input 1).
+pub fn gif_frames_args(index: u32, palette: &str) -> Vec<String> {
+    vec![
+        "-i".into(),
+        palette.into(),
+        "-an".into(),
+        "-filter_complex".into(),
+        format!(
+            "[0:{index}]{GIF_BASE}[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle[g]"
+        ),
+        "-map".into(),
+        "[g]".into(),
+        // The length check before needs a known duration; this holds anyway.
+        "-t".into(),
+        GIF_MAX_SECONDS.to_string(),
+        "-loop".into(),
+        "0".into(),
+        "-f".into(),
+        "gif".into(),
+    ]
+}
+
+// ── How long each output must be (`run::check_complete`) ───────────────────
+// Only streams the output takes count, measured the same way on both sides
+// (`MediaInfo::measured_length`): a stream's own length, never a bitrate
+// estimate, and never a container length that also counts subtitles.
+
+/// A container change keeps the main video and every audio track.
+pub fn expected_container_seconds(media: &MediaInfo) -> Option<f64> {
+    let kept: Vec<&Stream> = media
+        .primary_video()
+        .into_iter()
+        .chain(media.of(Kind::Audio))
+        .collect();
+    media.measured_length(&kept)
+}
+
+/// A GIF is the main video, cut at [`GIF_MAX_SECONDS`].
+pub fn expected_gif_seconds(media: &MediaInfo) -> Option<f64> {
+    let kept: Vec<&Stream> = media.primary_video().into_iter().collect();
+    media.measured_length(&kept).map(|d| d.min(GIF_MAX_SECONDS))
+}
+
+/// Audio output is the first audio track ([`plan_audio_direct`],
+/// [`plan_audio_wav`]): its own length, never the container's (a track
+/// shorter than the video is normal).
+pub fn expected_audio_seconds(media: &MediaInfo) -> Option<f64> {
+    let kept: Vec<&Stream> = media.of(Kind::Audio).take(1).collect();
+    media.measured_length(&kept)
+}
+
+/// What a finished output holds: its picture and sound (an output only has
+/// the streams it took; subtitles it carries do not count).
+pub fn output_seconds(output: &MediaInfo) -> Option<f64> {
+    let kept: Vec<&Stream> = output
+        .of(Kind::Video)
+        .chain(output.of(Kind::Audio))
+        .collect();
+    output.measured_length(&kept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +491,82 @@ mod tests {
 
     fn has(args: &[String], pair: [&str; 2]) -> bool {
         args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1])
+    }
+
+    #[test]
+    fn both_gif_passes_read_the_same_named_stream() {
+        let palette = gif_palette_args(3);
+        assert!(has(&palette, ["-map", "0:3"]));
+        let frames = gif_frames_args(3, "p.png");
+        assert!(has(&frames, ["-i", "p.png"]));
+        let graph = frames
+            .iter()
+            .find(|a| a.contains("paletteuse"))
+            .expect("filter graph");
+        assert!(graph.starts_with("[0:3]"), "{graph}");
+        assert!(has(&frames, ["-map", "[g]"]));
+        assert!(!frames.iter().any(|a| a == "-lavfi" || a == "-vf"));
+    }
+
+    #[test]
+    fn expected_lengths_count_only_the_streams_the_output_takes() {
+        let m = parse(
+            r#"{"streams":[
+              {"index":0,"codec_type":"video","codec_name":"h264","duration":"3.0"},
+              {"index":1,"codec_type":"audio","codec_name":"aac","duration":"3.6"},
+              {"index":2,"codec_type":"subtitle","codec_name":"subrip","duration":"10.0"},
+              {"index":3,"codec_type":"video","codec_name":"mjpeg","duration":"99",
+               "disposition":{"attached_pic":1}}],
+              "format":{"duration":"10.0"}}"#,
+        )
+        .unwrap();
+        // Longest of video and audio; not the subtitle, not the cover.
+        assert_eq!(expected_container_seconds(&m), Some(3.6));
+        assert_eq!(expected_gif_seconds(&m), Some(3.0));
+        assert_eq!(expected_audio_seconds(&m), Some(3.6));
+
+        // No stream states a length: the container's, for containers only.
+        let bare = clip("h264", "aac", "");
+        assert_eq!(expected_container_seconds(&bare), Some(10.0));
+        assert_eq!(expected_gif_seconds(&bare), None);
+        assert_eq!(expected_audio_seconds(&bare), None);
+
+        // A subtitle in the file: the container's length may be the
+        // subtitle's, so no stream length means unknown.
+        let subs = parse(
+            r#"{"streams":[
+              {"index":0,"codec_type":"video","codec_name":"mpeg4"},
+              {"index":1,"codec_type":"audio","codec_name":"aac"},
+              {"index":2,"codec_type":"subtitle","codec_name":"subrip"}],
+              "format":{"format_name":"matroska,webm","duration":"10.0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(expected_container_seconds(&subs), None);
+
+        // Raw AAC or MP3: ffprobe estimates the length from the bitrate.
+        let mp3 = parse(
+            r#"{"streams":[{"index":0,"codec_type":"audio","codec_name":"mp3","duration":"51.3"}],
+              "format":{"format_name":"mp3","duration":"51.3"}}"#,
+        )
+        .unwrap();
+        assert_eq!(expected_audio_seconds(&mp3), None);
+        assert_eq!(expected_container_seconds(&mp3), None);
+
+        // The output side: picture and sound, not a subtitle it carries.
+        let out = parse(
+            r#"{"streams":[
+              {"index":0,"codec_type":"video","codec_name":"h264","duration":"3.0"},
+              {"index":1,"codec_type":"subtitle","codec_name":"mov_text","duration":"10.0"}],
+              "format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"10.0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(output_seconds(&out), Some(3.0));
+
+        let long = parse(
+            r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"h264","duration":"900"}],"format":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(expected_gif_seconds(&long), Some(GIF_MAX_SECONDS));
     }
 
     #[test]

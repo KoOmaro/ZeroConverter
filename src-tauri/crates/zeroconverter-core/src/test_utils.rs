@@ -98,3 +98,38 @@ pub fn make_request_with_root(
         options: options.unwrap_or(json!({})),
     }
 }
+
+/// 32x16 JPEG, red top-left 16x8 block on blue, with an EXIF APP1
+/// segment (Orientation tag) spliced in right after SOI, as phones write.
+pub fn create_oriented_jpg(orientation: u8) -> tempfile::NamedTempFile {
+    let img = image::RgbImage::from_fn(32, 16, |x, y| {
+        if x < 16 && y < 8 {
+            image::Rgb([255, 0, 0])
+        } else {
+            image::Rgb([0, 0, 255])
+        }
+    });
+    let mut jpeg = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    #[rustfmt::skip]
+    let exif: Vec<u8> = [
+        &b"Exif\0\0MM\0\x2A\0\0\0\x08"[..], // big-endian TIFF header, IFD0 at 8
+        &[0, 1],                             // one entry
+        &[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0], // Orientation, SHORT
+        &[0, 0, 0, 0],                       // no next IFD
+    ]
+    .concat();
+    let len = (exif.len() + 2) as u16;
+    let mut bytes = jpeg[..2].to_vec();
+    bytes.extend_from_slice(&[0xFF, 0xE1]);
+    bytes.extend_from_slice(&len.to_be_bytes());
+    bytes.extend_from_slice(&exif);
+    bytes.extend_from_slice(&jpeg[2..]);
+    let f = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
+    std::fs::write(f.path(), bytes).unwrap();
+    f
+}

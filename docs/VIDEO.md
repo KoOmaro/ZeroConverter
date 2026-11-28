@@ -9,10 +9,11 @@ Not legal advice; see the license section before shipping.
 
 * **Stream copy** (`-c copy`) for each stream the target container can hold. Nothing is decoded.
 * **Re-encode only the streams that do not fit**: video to H.264 (MP4/MOV/MKV) or VP9 (WebM); audio to AAC (MP4/MOV/MKV) or Opus (WebM).
-* Subtitles: text subtitles are converted to what the container supports (`mov_text` for MP4/MOV, `webvtt` for WebM, `srt` for MKV); bitmap subtitles, attachments and data streams that cannot be carried over are dropped and the job's result message says so.
+* Subtitles: text subtitles are converted to what the container supports (`mov_text` for MP4/MOV, `webvtt` for WebM, `srt` for MKV); bitmap subtitles, attachments and data streams that cannot be carried over are dropped and the job's result message says so. Converted subtitle tracks are named in the message too (styling may be lost).
 * Rotation metadata (phone clips) survives a copy; any re-encode applies it (FFmpeg autorotate) so the output is upright.
 * HEVC copied into MP4/MOV is tagged `hvc1` so Apple players accept it.
-* Output is written into a `zero_tmp_*` workspace next to the final file and renamed into place only when FFmpeg exits 0; cancelling kills the child process and removes the workspace.
+* Output is written into a `zero_tmp_*` workspace next to the final file and renamed into place only when FFmpeg exits 0 and the output reaches the source's length. Both sides are measured the same way: after FFmpeg exits, ffprobe reads the finished output back, and the longest video or audio stream it took is compared with the same streams of the source, within 1 s or 2 %. Subtitles do not count, a container length is used only when the file holds nothing but those streams, and a length that is unknown or only estimated from the bitrate (raw AAC, MP3 and other elementary streams) is not checked. A shorter output, from a damaged or cut-off file, is a failure and nothing is saved. Cancelling kills the child process and removes the workspace.
+* GIF: the palette and the frames both come from the main video stream (the one a container change keeps).
 * Progress comes from `-progress pipe:1` (`out_time_us` / duration) and is forwarded as the job's `Executing` percentage.
 
 ## Route table
@@ -52,9 +53,9 @@ These are one-machine numbers, not a benchmark claim. Software `h264_mf` was che
 
 If none qualifies, the app offers the download. `ffmpeg_status` reports `source` (`managed`, `system`, `override`) and `path`.
 
-The download (`install.rs`): HTTPS only (Windows TLS stack), streamed to disk while hashing, compared with the pinned SHA-256 **before** anything is unpacked (mismatch deletes the file), then only `ffmpeg.exe`, `ffprobe.exe` and `LICENSE.txt` are extracted by base name into a staging folder that is renamed into place last. It starts only with the user's yes: from **Settings → Video → Download** at any time, or from the card shown before the first video job in the queue (`converterClient.ensureVideoEngine`). Rename-to-convert and the right-click menu cannot ask in place: they leave the file as it was and open the window at Settings → Video.
+The download (`install.rs`): HTTPS only (Windows TLS stack), streamed to disk while hashing, compared with the pinned SHA-256 **before** anything is unpacked (mismatch deletes the file), then only `ffmpeg.exe`, `ffprobe.exe` and `LICENSE.txt` are extracted by base name into a staging folder that is renamed into place last. It starts only with the user's yes: from **Settings → Video → Download** at any time, or from the card shown before the first job that needs FFmpeg (video, and audio written as M4A or AAC) (`converterClient.ensureVideoEngine`). Rename-to-convert and the right-click menu cannot ask in place: they leave the file as it was and open the window at Settings → Video.
 
-Pinned build: `PIN` in `pin.rs` (FFmpeg-Builds autobuild, formerly BtbN, `win64-lgpl`, static, FFmpeg 8.1.3). Size 167,647,897 bytes; installed size is about 260 MB (ffmpeg.exe and ffprobe.exe are static builds of ~130 MB each). **BtbN prunes old autobuilds**, so the pinned URL will eventually 404: refresh the pin (URL, SHA-256, size, id) from a current `autobuild-*` release and re-run `cargo run --example video_e2e`.
+Pinned build: `PIN` in `pin.rs` (FFmpeg-Builds autobuild, formerly BtbN, `win64-lgpl`, static, FFmpeg 8.1.3). Size 167,647,897 bytes; installed size is about 260 MB (ffmpeg.exe and ffprobe.exe are static builds of ~130 MB each). **BtbN prunes old autobuilds**, so the pinned URL will eventually 404. The installer then falls back to `ffmpeg-n8.1-latest-win64-lgpl-8.1.zip` under the permanent `latest` tag and verifies it against that release's `checksums.sha256`, so a stale pin no longer blocks new installs. Still refresh the pin (URL, SHA-256, size, id) from a current `autobuild-*` release and re-run `cargo run --example video_e2e`.
 
 ## Licensing
 

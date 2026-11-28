@@ -54,11 +54,11 @@ zeroconverter run --job job.json
 | `overwrite` | optional | `true` replaces an existing output. Default `false`: a clash gets `name (1).ext`. The input itself is never overwritten. |
 | `confirm_large` | optional | Inputs over 100 MB convert only with `true`. |
 
-Unknown top-level fields are an error, so a typo there does not silently do nothing. A JSON Schema for the job file is in [schema/zeroconverter.job.v0.json](schema/zeroconverter.job.v0.json). Inside `options`, each format family reads the keys it knows and ignores the rest.
+Unknown top-level fields are an error, so a typo there does not silently do nothing. A JSON Schema for the job file is in [schema/zeroconverter.job.v0.json](schema/zeroconverter.job.v0.json). Inside `options`, a key the output format does not declare (see its `options` in `capabilities`) is ignored; a declared key with a bad value is `invalid_request`. AAC and M4A take only the sample rates listed in their `sample_rate` choice. `bitrate_kbps` accepts 32–512; MP3 is written at the nearest standard rate at or below it (at most 320) and Opus at most at 256, and the item's `message` names the rate written.
 
 ## Output
 
-`version` reports the tool version, the git hash it was built from (`build`, or `"unknown"`), the interface version and the schema names. `capabilities` lists, per family, the formats, the routes and the option keys (with `formats` when only some outputs use a key, and `min`/`max`, `values` and `default` when they agree across them; each writable format's `options` has the full list it honours, in the order the app shows them), plus the job schemas the tool accepts and its `effects` (network, files, child processes, environment), the same facts as the sections below.
+`version` reports the tool version, the git hash it was built from (`build`, or `"unknown"`), the interface version and the schema names. `capabilities` lists, per family, the formats, the routes and the option keys (with `formats` when only some outputs use a key, and `min`/`max`, `values` and `default` when they agree across them; each writable format's `options` has the full list it honours, in the order the app shows them), plus the job schemas the tool accepts and its `effects` (network, files, child processes, environment), the same facts as the sections below. Each format says whether writing it starts FFmpeg (`needs_ffmpeg`). `effects.child_processes` lists `ffmpeg` and `ffprobe` for the `video` family and, in `also_for`, the other outputs that start them (`{"family":"audio","output_formats":["aac","m4a"]}`).
 
 `run` writes JSON lines. The set of events is fixed for v0:
 
@@ -83,7 +83,7 @@ For a job that was read, the last line is always `result`, and every input gets 
 
 `output.rel_path` is the output relative to `output_dir` (or to the input's folder when there is none), with `/` separators. Items that did not succeed carry `retryable`: `true` when running the same item again can work (`cancelled`), `false` when it cannot without changing the job (`consent_required`, `invalid_request`, `unsupported_input`, `no_route`), and `"unknown"` when it depends on the file or the machine (`io`, `conversion_failed`, `internal`).
 
-For images and audio, the same input, options and tool version give the same output bytes, so the `sha256` can be compared between runs. Video goes through FFmpeg and is not guaranteed to be byte-identical. The hash is of the file ZeroConverter wrote, nothing more. Inputs are not hashed.
+For images and audio, except audio written as M4A or AAC, the same input, options and tool version give the same output bytes, so the `sha256` can be compared between runs. Video and M4A/AAC go through FFmpeg and are not guaranteed to be byte-identical. A video item whose output comes out clearly shorter than its source fails with `conversion_failed` ("The source looks damaged or cut short…"). The hash is of the file ZeroConverter wrote, nothing more. Inputs are not hashed.
 
 ## Dry run
 
@@ -91,7 +91,7 @@ For images and audio, the same input, options and tool version give the same out
 
 ## Re-runs
 
-Running the same job again does not overwrite earlier outputs unless `overwrite` is `true`: a clash gets `name (1).ext`, `name (2).ext` and so on. To repeat a job in place, set `overwrite`. Two inputs in one job that would land on the same name get distinct names.
+Running the same job again does not overwrite earlier outputs unless `overwrite` is `true`: a clash gets `name (1).ext`, `name (2).ext` and so on. To repeat a job in place, set `overwrite`. Two inputs in one job that would land on the same name get distinct names (`name.ext` and `name (1).ext`), with `overwrite` on or off. With `overwrite` on, a file that existed before the run may still be replaced by the first of them.
 
 ## Partial output
 
@@ -119,7 +119,7 @@ Ctrl+C or Ctrl+Break in the console (SIGINT, SIGTERM or SIGHUP on other systems)
 | `LOCALAPPDATA`, `SCOOP`, `USERPROFILE`, `ChocolateyInstall`, `ProgramData` | Windows only: also look for a system FFmpeg in the winget links, scoop shims and chocolatey bin folders. |
 | `ZC_FFMPEG_DIR` | Development override: a folder holding `ffmpeg` and `ffprobe`, used first. |
 
-Nothing else is read. Video is the only family that starts other programs (`ffmpeg`, `ffprobe`).
+Nothing else is read. Video, and audio written as M4A or AAC, start other programs (`ffmpeg`, `ffprobe`).
 
 ## Exit codes
 
@@ -147,6 +147,6 @@ Nothing else is read. Video is the only family that starts other programs (`ffmp
 
 ## What the CLI never does
 
-- It does not touch the network. Video needs FFmpeg, which the app downloads on first use; the CLI uses that copy (or a usable system FFmpeg, see `docs/VIDEO.md`) and fails with an error if there is none.
+- It does not touch the network. Video, M4A and AAC need FFmpeg, which the app downloads on first use; the CLI uses that copy (or a usable system FFmpeg, see `docs/VIDEO.md`) and fails with an error if there is none.
 - It writes nothing but the outputs and the temp files above: no logs, no settings, no side files.
 - It does not know about any host application. Anything that wants to drive ZeroConverter (a build script, a pipeline tool, an editor plugin) uses this same interface.

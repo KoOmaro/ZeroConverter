@@ -138,6 +138,76 @@ fn a_missing_input_fails_that_item_with_a_code() {
     assert_eq!(result["items"][1]["retryable"], "unknown");
 }
 
+/// Which outputs start FFmpeg: every video target, and audio written as M4A
+/// or AAC. `families` keeps saying `video` (not all audio needs FFmpeg);
+/// `also_for` names the audio outputs that do.
+#[test]
+fn capabilities_say_which_outputs_start_ffmpeg() {
+    let dir = tempfile::tempdir().unwrap();
+    let caps = &lines(&zeroconverter(&["capabilities", "--json"], dir.path()))[0];
+    let family = |name: &str| {
+        caps["families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["family"] == name)
+            .unwrap()
+            .clone()
+    };
+    let needs = |name: &str, id: &str| {
+        family(name)["formats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .unwrap()["needs_ffmpeg"]
+            .clone()
+    };
+    assert_eq!(needs("audio", "m4a"), true);
+    assert_eq!(needs("audio", "aac"), true);
+    assert_eq!(needs("audio", "flac"), false);
+    assert_eq!(needs("image", "png"), false);
+    assert_eq!(needs("video", "mkv"), true);
+
+    let audio_needing: Vec<Value> = family("audio")["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["needs_ffmpeg"] == true)
+        .map(|f| f["id"].clone())
+        .collect();
+    let processes = caps["effects"]["child_processes"].as_array().unwrap();
+    assert_eq!(processes.len(), 2);
+    for entry in processes {
+        assert_eq!(entry["families"], serde_json::json!(["video"]));
+        assert_eq!(
+            entry["also_for"],
+            serde_json::json!([{ "family": "audio", "output_formats": audio_needing }]),
+            "{entry}"
+        );
+    }
+    // AAC takes only the sample rates its encoder writes.
+    let m4a = family("audio")["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "m4a")
+        .unwrap()
+        .clone();
+    let rate = m4a["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["key"] == "sample_rate")
+        .unwrap()
+        .clone();
+    assert_eq!(rate["control"], "choice");
+    assert!(rate["values"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from(44_100)));
+}
+
 /// A format added to the image table reaches the command line on its own:
 /// QOI is listed both ways, PNG → QOI is a route, and a run makes the file.
 #[test]
@@ -435,6 +505,69 @@ fn overwrite_keeps_the_jobs_other_inputs() {
     assert_eq!(std::fs::read(dir.path().join("a.bmp")).unwrap(), before);
     let result = lines(&out).pop().unwrap();
     assert_ne!(result["items"][1]["output"]["rel_path"], "a.bmp");
+}
+
+/// Two inputs with one stem and one output folder get distinct names, with
+/// overwrite on or off. An existing file may still be replaced by the first.
+fn same_stem_job(dir: &Path, overwrite: bool) -> Vec<Value> {
+    for d in ["a", "b", "out"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    png(&dir.join("a").join("rock.png"));
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 200, 40, 255]))
+        .save(dir.join("b").join("rock.png"))
+        .unwrap();
+    let job = format!(
+        r#"{{"schema":"zeroconverter.job/v0","inputs":["a/rock.png","b/rock.png"],"format":"webp","output_dir":"out","overwrite":{overwrite}}}"#
+    );
+    std::fs::write(dir.join("job.json"), job).unwrap();
+    let validated = zeroconverter(&["validate", "--job", "job.json"], dir);
+    assert_eq!(
+        validated.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
+    );
+    let out = zeroconverter(&["run", "--job", "job.json"], dir);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    lines(&out)
+}
+
+#[test]
+fn same_stem_inputs_get_distinct_names_with_overwrite_on_or_off() {
+    for overwrite in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let all = same_stem_job(dir.path(), overwrite);
+        let result = all.last().unwrap();
+        assert_eq!(result["summary"]["ok"], 2, "overwrite={overwrite}");
+        assert_eq!(result["items"][0]["output"]["rel_path"], "rock.webp");
+        assert_eq!(result["items"][1]["output"]["rel_path"], "rock (1).webp");
+        let (first, second) = (
+            std::fs::read(dir.path().join("out").join("rock.webp")).unwrap(),
+            std::fs::read(dir.path().join("out").join("rock (1).webp")).unwrap(),
+        );
+        assert_ne!(first, second, "overwrite={overwrite}");
+    }
+}
+
+#[test]
+fn overwrite_replaces_an_old_file_once_then_numbers_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("out")).unwrap();
+    std::fs::write(dir.path().join("out").join("rock.webp"), b"old").unwrap();
+    let all = same_stem_job(dir.path(), true);
+    let result = all.last().unwrap();
+    assert_eq!(result["items"][0]["output"]["rel_path"], "rock.webp");
+    assert_eq!(result["items"][1]["output"]["rel_path"], "rock (1).webp");
+    assert_ne!(
+        std::fs::read(dir.path().join("out").join("rock.webp")).unwrap(),
+        b"old"
+    );
 }
 
 #[test]

@@ -101,7 +101,9 @@
     },
     "max_height": {
       "label": "分辨率"
-    }
+    },
+    "invalidInteger": "请输入整数。",
+    "invalidRange": "请输入 {{min}} 到 {{max}} 之间的整数。"
   },
   "picker": {
     "optionLabel": "输出格式 {{format}}",
@@ -115,7 +117,8 @@
     "pickFormat": "请选择输出格式。",
     "cannotConvert": "{{name}} 无法转换为 {{format}}。请换一种格式，或移除该文件。",
     "nothingReadable": "这些文件都无法读取。请添加图片、纹理、HDR 或音频。",
-    "skipped_other": "有 {{count}} 个文件无法读取，将被跳过。"
+    "skipped_other": "有 {{count}} 个文件无法读取，将被跳过。",
+    "fixOption": "有一个选项的值无法使用。请修正后再转换。"
   },
   "queue": {
     "title": "队列",
@@ -239,7 +242,9 @@
     "unpacking": "正在解压 FFmpeg",
     "compareChecksum": "正在比对校验值",
     "progressOf": "{{done}} / {{total}}",
-    "filesOf": "{{done}} / {{total}} 个文件"
+    "filesOf": "{{done}} / {{total}} 个文件",
+    "formatNeedsTitle": "{{format}} 需要 FFmpeg",
+    "formatNeedsBody": "ZeroConverter 使用 FFmpeg 写入 {{format}}。FFmpeg 只会从 {{host}} 下载一次（{{size}}），用固定的校验值核对后，保存在应用的数据文件夹中。其他功能仍可离线使用。"
   },
   "quick": {
     "gone": "这个转换已不在等待中。",
@@ -247,7 +252,8 @@
     "longestSide": "长边",
     "original": "保持原样",
     "cancel": "取消",
-    "convert": "转换"
+    "convert": "转换",
+    "loading": "正在加载选项…"
   },
   "settings": {
     "title": "设置",
@@ -319,7 +325,9 @@
     "updateCheck": "立即检查",
     "updateDownloading": "正在下载…",
     "updateRetry": "重试",
-    "updateInstall": "下载并重启"
+    "updateInstall": "下载并重启",
+    "notWatched": "当前未在监视",
+    "notWatchedTitle": "当前无法监视此文件夹：它可能已不存在、位于未连接的驱动器上，或在网络上无法访问。在它恢复之前，其中的重命名不会被转换；ZeroConverter 会持续重试。"
   },
   "sound": {
     "silver": "银色",
@@ -402,7 +410,37 @@
       "folderStopped": "因“重命名时转换”已关闭而保持原样：{{count}} 个。",
       "folderNoFfmpeg": "因需要 FFmpeg 而保持原样：{{count}} 个。请在打开的窗口中下载，然后再次重命名文件夹。",
       "folderLarge": "因超过 100 MB 而跳过：{{count}} 个。请逐个重命名。",
-      "folderTaken": "因已存在同名新文件而跳过：{{count}} 个。"
+      "folderTaken": "因已存在同名新文件而跳过：{{count}} 个。",
+      "queueFullTitle": "一次的文件太多",
+      "queueFullBody": "未转换并已改回名称：{{count}} 个。请分成较小的批次重新命名。",
+      "burstDoneTitle": "又转换了 {{count}} 个文件",
+      "burstDoneBody": "同时重命名的文件已按新名称准备好。",
+      "folderOptionsTitle": "选项窗口只用于单个文件",
+      "folderOptionsBody": "{{name}} 的名称已改回，没有转换任何文件。要用标准设置转换，请将其重命名为 {{plain}}。"
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "此图像为 {{width}}×{{height}} px。ICO 最大支持 {{maxWidth}}×{{maxHeight}} px：请缩小图像，或选择其他格式。"
+  },
+  "failure": {
+    "advice": {
+      "Io": "无法读取或写入文件或文件夹。请确认文件仍然存在，并且文件夹可以写入。",
+      "Format": "无法识别此文件。它可能已损坏，或是本应用无法读取的格式。",
+      "Decode": "转换未完成。文件可能已损坏；未保存任何内容。",
+      "Validation": "此转换在开始前被拒绝。请检查此格式的选项后重试。",
+      "Internal": "应用内部出现问题。请重试；如果一直出现，请附上下方的详细信息报告。"
+    },
+    "kind": {
+      "Io": "读写文件",
+      "Format": "无法识别文件",
+      "Decode": "转换",
+      "Validation": "选项或转换路径被拒绝",
+      "Internal": "内部"
+    },
+    "stage": {
+      "Validate": "检查请求",
+      "Plan": "准备",
+      "Execute": "转换"
     }
   }
 }

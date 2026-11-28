@@ -7,26 +7,32 @@ interface VideoEngineCardProps {
   state: VideoEngineState;
   onAnswer: (agreed: boolean) => void;
   onCancel: () => void;
+  /** Set when an audio target (M4A, AAC) needs FFmpeg and no video does: the question names it. */
+  format?: string | null;
 }
 
 const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 
 /**
- * Shown once, the first time a video goes in: asks before FFmpeg is
- * downloaded, then shows the download until it is ready.
+ * Shown once, the first time a conversion needs FFmpeg (a video, or audio to
+ * M4A/AAC): asks before FFmpeg is downloaded, then shows the download until it
+ * is ready.
  */
-export const VideoEngineCard: React.FC<VideoEngineCardProps> = ({ state, onAnswer, onCancel }) => {
+export const VideoEngineCard: React.FC<VideoEngineCardProps> = ({ state, onAnswer, onCancel, format = null }) => {
   const { t } = useTranslation();
   if (state.stage === "ask") {
+    const name = format?.toUpperCase();
     return (
       <section className="zc-engine-card" aria-labelledby="zc-engine-title">
         <Film size={18} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0 text-text-secondary" />
         <div className="min-w-0 flex-1">
           <h3 id="zc-engine-title" className="text-[13px] font-semibold text-text-primary">
-            {t("video.needsTitle")}
+            {name ? t("video.formatNeedsTitle", { format: name }) : t("video.needsTitle")}
           </h3>
           <p className="mt-1 text-[12px] leading-relaxed text-text-secondary">
-            {t("video.needsBody", { size: mb(state.bytes), host: state.host })}
+            {name
+              ? t("video.formatNeedsBody", { format: name, size: mb(state.bytes), host: state.host })
+              : t("video.needsBody", { size: mb(state.bytes), host: state.host })}
           </p>
           <p className="mt-1.5 text-[11px] text-text-tertiary">
             {state.label} · {state.license}

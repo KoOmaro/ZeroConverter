@@ -69,6 +69,68 @@ export function requestOptions(specs, values, family, target) {
   return out;
 }
 
+/**
+ * What a typed number means for `spec`: `{ value }` (null when the field is
+ * empty, which leaves the choice to the engine) or `{ error }`, "integer" for
+ * text that is not a whole number and "range" for one outside the spec's
+ * bounds. `badInput` is the field's own "cannot read this" flag. The text is
+ * kept as a draft until it parses, so nothing invalid is stored or sent.
+ */
+export function parseNumberDraft(spec, text, badInput = false) {
+  if (badInput) return { error: "integer" };
+  const trimmed = String(text ?? "").trim();
+  if (trimmed === "") return { value: null };
+  if (!/^-?\d+$/.test(trimmed)) return { error: "integer" };
+  const n = Number(trimmed);
+  if ((spec.min !== undefined && n < spec.min) || (spec.max !== undefined && n > spec.max)) return { error: "range" };
+  return { value: n };
+}
+
+/** Where a typed number that cannot be sent is kept: per family, target and option. */
+export function draftKey(family, target, spec) {
+  return `${family}:${target}:${spec.key}`;
+}
+
+/**
+ * The typed-number errors still in play: those whose option is shown in one
+ * of `sections` ({ family, target, specs }) with `values`. An error is kept
+ * while its field is only out of sight (the rail folded) and goes when the
+ * option leaves the panel (another target, or hidden by its switch). Returns
+ * `drafts` itself when nothing went, so a state update can be skipped.
+ */
+export function liveDrafts(drafts, sections, values) {
+  const live = new Set();
+  for (const { family, target, specs } of sections) {
+    for (const spec of specs) {
+      if (isVisible(spec, specs, values, family, target)) live.add(draftKey(family, target, spec));
+    }
+  }
+  const kept = new Map([...drafts].filter(([key]) => live.has(key)));
+  return kept.size === drafts.size ? drafts : kept;
+}
+
+/**
+ * The `+` window's request: the quick options with their values, and the
+ * longest side as a fit-inside box when the target can be resized (empty
+ * means original size). `{ ok: false }` with the error and bounds when the
+ * longest side cannot be sent.
+ */
+export function quickRequest(info, values, maxSideText, badInput = false) {
+  const quick = info.options.filter((spec) => spec.quick);
+  const options = requestOptions(quick, values, info.family, info.target);
+  if (!info.options.some((spec) => spec.key === "resize_mode")) return { ok: true, options };
+  // The side is sent as the width (and height), so the width's bounds apply.
+  const bounds = info.options.find((spec) => spec.key === "resize_width") ?? { min: 1 };
+  const draft = parseNumberDraft(bounds, maxSideText, badInput);
+  if (draft.error) return { ok: false, error: draft.error, min: bounds.min, max: bounds.max };
+  const side = draft.value;
+  const resize = side !== null;
+  return {
+    ok: true,
+    options: { ...options, resize_mode: resize ? "fit_box" : "none", resize_width: resize ? side : null, resize_height: resize ? side : null },
+  };
+}
+
 /** Values from settings saved before the engine declared its options (0.1.x). */
 export function migrateLegacySettings(saved) {
   if (!saved || saved.optionValues) return saved?.optionValues ?? {};

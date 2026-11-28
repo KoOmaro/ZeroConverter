@@ -103,7 +103,9 @@
     },
     "max_height": {
       "label": "Çözünürlük"
-    }
+    },
+    "invalidInteger": "Bir tam sayı girin.",
+    "invalidRange": "{{min}} ile {{max}} arasında bir tam sayı girin."
   },
   "picker": {
     "optionLabel": "{{format}} çıktı biçimi",
@@ -118,7 +120,8 @@
     "cannotConvert": "{{name}}, {{format}} biçimine dönüştürülemiyor. Başka bir biçim seçin ya da dosyayı kaldırın.",
     "nothingReadable": "Bu dosyaların hiçbiri okunamıyor. Görsel, doku, HDR veya ses dosyası ekleyin.",
     "skipped_one": "{{count}} dosya okunamıyor, atlanacak.",
-    "skipped_other": "{{count}} dosya okunamıyor, atlanacak."
+    "skipped_other": "{{count}} dosya okunamıyor, atlanacak.",
+    "fixOption": "Bir seçeneğin değeri kullanılamıyor. Dönüştürmek için düzeltin."
   },
   "queue": {
     "title": "Kuyruk",
@@ -244,7 +247,9 @@
     "unpacking": "FFmpeg açılıyor",
     "compareChecksum": "Sağlama toplamı karşılaştırılıyor",
     "progressOf": "{{done}} / {{total}}",
-    "filesOf": "{{done}} / {{total}} dosya"
+    "filesOf": "{{done}} / {{total}} dosya",
+    "formatNeedsTitle": "{{format}} için FFmpeg gerekir",
+    "formatNeedsBody": "ZeroConverter {{format}} dosyalarını FFmpeg ile yazar. FFmpeg bir kez ({{size}}) {{host}} adresinden indirilir, sabit bir sağlama toplamıyla denetlenir ve uygulamanın veri klasöründe saklanır. Geri kalan her şey çevrimdışı çalışmaya devam eder."
   },
   "quick": {
     "gone": "Bu dönüştürme artık beklemiyor.",
@@ -252,7 +257,8 @@
     "longestSide": "En uzun kenar",
     "original": "Özgün",
     "cancel": "İptal",
-    "convert": "Dönüştür"
+    "convert": "Dönüştür",
+    "loading": "Seçenekler yükleniyor…"
   },
   "settings": {
     "title": "Ayarlar",
@@ -324,7 +330,9 @@
     "updateCheck": "Şimdi denetle",
     "updateDownloading": "İndiriliyor…",
     "updateRetry": "Yeniden dene",
-    "updateInstall": "İndir ve yeniden başlat"
+    "updateInstall": "İndir ve yeniden başlat",
+    "notWatched": "Şu anda izlenmiyor",
+    "notWatchedTitle": "Bu klasör şu anda izlenemiyor: silinmiş, bağlı olmayan bir sürücüde ya da ağda erişilemez olabilir. Geri gelene kadar oradaki yeniden adlandırmalar dönüştürülmez; ZeroConverter denemeyi sürdürür."
   },
   "sound": {
     "silver": "Gümüş",
@@ -411,7 +419,37 @@
       "folderStopped": "Yeniden adlandırınca dönüştürme kapatıldığı için dokunulmayan: {{count}}.",
       "folderNoFfmpeg": "FFmpeg gerektiği için dokunulmayan: {{count}}. Açılan pencerede indirin, sonra klasörü yeniden adlandırın.",
       "folderLarge": "100 MB'ı aştığı için atlanan: {{count}}. Onları tek tek yeniden adlandırın.",
-      "folderTaken": "Yeni adla bir dosya zaten var diye atlanan: {{count}}."
+      "folderTaken": "Yeni adla bir dosya zaten var diye atlanan: {{count}}.",
+      "queueFullTitle": "Aynı anda çok fazla dosya",
+      "queueFullBody": "Dönüştürülmeden adı geri değiştirilen: {{count}}. Daha küçük gruplar hâlinde yeniden adlandırın.",
+      "burstDoneTitle": "{{count}} dosya daha dönüştürüldü",
+      "burstDoneBody": "Birlikte yeniden adlandırılan dosyalar yeni adlarıyla hazır.",
+      "folderOptionsTitle": "Seçenek penceresi yalnızca tek dosyalar içindir",
+      "folderOptionsBody": "{{name}} eski adına döndü; hiçbir şey dönüştürülmedi. Standart ayarlarla dönüştürmek için adını {{plain}} yapın."
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "Bu görüntü {{width}}×{{height}} px. ICO en çok {{maxWidth}}×{{maxHeight}} px olabilir: sığacak şekilde küçültün ya da başka bir biçim seçin."
+  },
+  "failure": {
+    "advice": {
+      "Io": "Dosya ya da klasör okunamadı veya yazılamadı. Dosyanın hâlâ yerinde olduğunu ve klasöre yazılabildiğini denetleyin.",
+      "Format": "Bu dosya tanınamadı. Bozuk olabilir ya da uygulamanın okuyamadığı bir biçimde olabilir.",
+      "Decode": "Dönüştürme tamamlanmadı. Dosya bozuk olabilir; hiçbir şey kaydedilmedi.",
+      "Validation": "Bu dönüştürme başlamadan reddedildi. Bu biçimin seçeneklerini denetleyip yeniden deneyin.",
+      "Internal": "Uygulamanın içinde bir sorun oluştu. Yeniden deneyin; sürerse aşağıdaki ayrıntılarla bildirin."
+    },
+    "kind": {
+      "Io": "Dosya okuma veya yazma",
+      "Format": "Dosya tanınmadı",
+      "Decode": "Dönüştürme",
+      "Validation": "Seçenekler veya yol reddedildi",
+      "Internal": "Dahili"
+    },
+    "stage": {
+      "Validate": "İstek denetleniyor",
+      "Plan": "Hazırlanıyor",
+      "Execute": "Dönüştürme"
     }
   }
 }

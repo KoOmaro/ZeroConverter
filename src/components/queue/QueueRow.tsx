@@ -3,6 +3,7 @@ import { JobStatusDto, AppCapabilitiesDto } from "../../application/converterTyp
 import { Check, FolderOpen } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useThumbnail } from "../../application/thumbnailService";
+import { failureKeys } from "../../application/failureText.mjs";
 
 interface QueueRowProps {
   job: JobStatusDto;
@@ -51,11 +52,14 @@ const QueueRowInner: React.FC<QueueRowProps> = ({
   const isTerminal = isCompleted || isFailed || isCancelled;
   const percent = isCompleted ? 100 : Math.max(0, Math.min(100, Math.round(job.progress.percent ?? 0)));
   const outputFileName = isCompleted && job.result?.output_path ? job.result.output_path.split(/[\\/]/).pop() : undefined;
+  // A failure says what to do in the user's language; the engine's own
+  // (English) message stays in the tooltip and the inspector.
+  const advice = failureKeys(job.failure).advice;
   // What happened, in one line: terminal status wins over stale progress text.
   const detail = isCompleted
     ? outputFileName ?? t("status.done")
     : isFailed
-      ? job.failure?.message || t("queue.conversionFailed")
+      ? (advice ? t(advice) : job.failure?.message) || t("queue.conversionFailed")
       : isCancelled
         ? t("status.cancelled")
         : job.progress.message || job.progress.stage || t("queue.waiting");
@@ -90,7 +94,10 @@ const QueueRowInner: React.FC<QueueRowProps> = ({
         aria-label={t("queue.selectJob", { name: fileName })}
       >
         <div className="truncate text-[12px] font-medium text-text-primary">{fileName}</div>
-        <div className={`truncate text-[11px] ${isFailed ? "text-danger" : "text-text-tertiary"}`} title={detail}>
+        <div
+          className={`truncate text-[11px] ${isFailed ? "text-danger" : "text-text-tertiary"}`}
+          title={isFailed && job.failure?.message ? `${detail}\n${job.failure.message}` : detail}
+        >
           <span className="tabular-nums">{inputExtension.toUpperCase()} → {job.request.output_format.toUpperCase()}</span>
           {" · "}
           {detail}
@@ -147,11 +154,17 @@ const QueueRowInner: React.FC<QueueRowProps> = ({
     </div>
   );
 };
+// Everything the row shows: the progress text changes while the percent stays
+// unknown (FFmpeg steps), and a failure or a result can arrive with the status.
 export const QueueRow = React.memo(QueueRowInner, (prev, next) => {
   return (
     prev.job.id === next.job.id &&
     prev.job.status === next.job.status &&
     prev.job.progress.percent === next.job.progress.percent &&
+    prev.job.progress.message === next.job.progress.message &&
+    prev.job.progress.stage === next.job.progress.stage &&
+    prev.job.failure === next.job.failure &&
+    prev.job.result === next.job.result &&
     prev.isSelected === next.isSelected
   );
 });

@@ -14,5 +14,9 @@ pub const MODULE: AudioFormatModule = AudioFormatModule {
         can_write: true,
     },
     encoder: None,
-    options: &[&shape::AAC_BITRATE, &shape::SAMPLE_RATE, &shape::CHANNELS],
+    options: &[
+        &shape::AAC_BITRATE,
+        &shape::AAC_SAMPLE_RATE,
+        &shape::CHANNELS,
+    ],
 };

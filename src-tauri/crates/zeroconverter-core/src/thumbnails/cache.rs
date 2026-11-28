@@ -20,6 +20,46 @@ fn in_flight_map() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Holds one cache key's lock. Dropping it releases the lock and removes the
+/// map entry unless another request is still waiting on the same key, so every
+/// exit (success, `?`, write error, dropped future) cleans up.
+struct InFlight {
+    key: String,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl InFlight {
+    async fn enter(key: &str) -> Self {
+        let entry = {
+            let mut map = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(key.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        // Built before the await so a dropped future still cleans up.
+        let mut held = Self {
+            key: key.to_string(),
+            guard: None,
+        };
+        held.guard = Some(entry.lock_owned().await);
+        held
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        // Release the lock (and this request's Arc) before counting owners.
+        self.guard = None;
+        let mut map = in_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+        if map
+            .get(&self.key)
+            .is_some_and(|entry| Arc::strong_count(entry) == 1)
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ThumbnailResult {
     pub cached_path: String,
@@ -41,6 +81,16 @@ pub async fn get_or_create_thumbnail(
     // ── Probe dimensions to determine engine ──────────────────────────
     let dims = read_image_dimensions(source_path)?;
     let engine = router::select_engine(&dims);
+    if engine == ThumbnailEngine::Oversized {
+        // No preview exists for it: report the router's error without touching
+        // the cache, the in-flight map or the semaphore.
+        return Err(
+            match router::generate(source_path, size, engine, &dims).await {
+                Err(e) => e,
+                Ok(_) => AppError::Internal("Oversized image produced a preview".into()),
+            },
+        );
+    }
 
     // ── Generate engine-aware cache key ───────────────────────────────
     let cache_key = generate_cache_key(source_path, size, engine, cache_key_hint)?;
@@ -51,13 +101,15 @@ pub async fn get_or_create_thumbnail(
     };
     let file_name = format!("{}_{}.{}", cache_key, size, extension);
 
-    // Use v2 cache namespace
+    // Versioned cache namespace (key::cache_dir_version).
     let thumbnail_dir = cache_root.join("thumbnails").join(cache_dir_version());
 
     // Ensure the cache directory exists before validation, otherwise zero_fs::ensure_within_root
     // will fail to canonicalize the non-existent root path.
     std::fs::create_dir_all(&thumbnail_dir)
         .map_err(|e| AppError::Io(format!("Failed to create thumbnail dir: {}", e)))?;
+    // Previews cached by an older version are never read again; drop them once.
+    crate::thumbnails::key::remove_previous_versions_once(&cache_root.join("thumbnails"));
 
     let target_path = thumbnail_dir.join(&file_name);
 
@@ -69,20 +121,11 @@ pub async fn get_or_create_thumbnail(
         return read_cached_dimensions(&target_path, true);
     }
 
-    // Acquire or create the lock for this specific cache key
-    let key_lock = {
-        let in_flight = in_flight_map();
-        let mut map = in_flight.lock().unwrap();
-        map.entry(cache_key.clone())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    };
+    // One generation per cache key; the guard cleans the map on every exit.
+    let _in_flight = InFlight::enter(&cache_key).await;
 
-    let _guard = key_lock.lock().await;
-
-    // Double check (in case another thread generated it while we were waiting on key_lock)
+    // Double check (in case another request generated it while we waited)
     if target_path.exists() {
-        cleanup_in_flight(&cache_key);
         return read_cached_dimensions(&target_path, true);
     }
 
@@ -95,21 +138,12 @@ pub async fn get_or_create_thumbnail(
     zero_fs::write_atomic(&target_path, &result.bytes, SyncPolicy::Disposable)
         .map_err(|e| AppError::Io(format!("Failed to write thumbnail: {}", e)))?;
 
-    // Cleanup in_flight map
-    cleanup_in_flight(&cache_key);
-
     Ok(ThumbnailResult {
         cached_path: target_path.to_string_lossy().to_string(),
         width: result.width,
         height: result.height,
         cache_hit: false,
     })
-}
-
-fn cleanup_in_flight(key: &str) {
-    let in_flight = in_flight_map();
-    let mut map = in_flight.lock().unwrap();
-    map.remove(key);
 }
 
 fn read_cached_dimensions(path: &Path, cache_hit: bool) -> Result<ThumbnailResult, AppError> {
@@ -130,6 +164,99 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
     use tempfile::tempdir;
+
+    fn in_flight_has(key: &str) -> bool {
+        in_flight_map().lock().unwrap().contains_key(key)
+    }
+
+    #[tokio::test]
+    async fn guard_removes_its_entry_on_drop() {
+        let key = "test-key-drop";
+        let held = InFlight::enter(key).await;
+        assert!(in_flight_has(key));
+        drop(held);
+        assert!(!in_flight_has(key));
+    }
+
+    #[tokio::test]
+    async fn guard_keeps_the_entry_while_another_request_waits() {
+        let key = "test-key-wait";
+        let first = InFlight::enter(key).await;
+        let waiter = tokio::spawn(async move { InFlight::enter(key).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(first);
+        let second = waiter.await.unwrap();
+        assert!(in_flight_has(key));
+        drop(second);
+        assert!(!in_flight_has(key));
+    }
+
+    #[tokio::test]
+    async fn aborted_request_leaves_no_entry() {
+        let key = "test-key-abort";
+        let first = InFlight::enter(key).await;
+        let waiter = tokio::spawn(async move {
+            let _g = InFlight::enter(key).await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        waiter.abort();
+        let _ = waiter.await;
+        drop(first);
+        assert!(!in_flight_has(key));
+    }
+
+    #[tokio::test]
+    async fn oversized_image_is_refused_without_an_entry() {
+        let dir = tempdir().unwrap();
+        let cache_root = dir.path().join("cache");
+        let img = dir.path().join("huge.png");
+        // A real PNG whose header is changed to claim 20000x20000 (400 MP).
+        image::RgbImage::new(1, 1).save(&img).unwrap();
+        let mut bytes = std::fs::read(&img).unwrap();
+        bytes[16..20].copy_from_slice(&20000u32.to_be_bytes());
+        bytes[20..24].copy_from_slice(&20000u32.to_be_bytes());
+        let mut crc = 0xFFFF_FFFFu32;
+        for b in &bytes[12..29] {
+            crc ^= *b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        bytes[29..33].copy_from_slice(&(!crc).to_be_bytes());
+        std::fs::write(&img, &bytes).unwrap();
+        let key = generate_cache_key(&img, 32, ThumbnailEngine::Oversized, None).unwrap();
+
+        let err = get_or_create_thumbnail(&cache_root, &img, 32, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("preview limit"), "{err}");
+        assert!(!in_flight_has(&key));
+    }
+
+    #[tokio::test]
+    async fn failed_and_successful_requests_leave_no_entry() {
+        let dir = tempdir().unwrap();
+        let cache_root = dir.path().join("cache");
+        let good = dir.path().join("good.png");
+        image::RgbImage::new(16, 16).save(&good).unwrap();
+        // Valid header, damaged body: generation fails after the key is taken.
+        let bad = dir.path().join("bad.png");
+        let mut bytes = std::fs::read(&good).unwrap();
+        bytes.truncate(bytes.len() / 2);
+        bytes.extend_from_slice(&[0xAB; 8]);
+        std::fs::write(&bad, &bytes).unwrap();
+
+        for (path, ok) in [(&good, true), (&bad, false)] {
+            let key = generate_cache_key(path, 8, ThumbnailEngine::RustImage, None).unwrap();
+            let r = get_or_create_thumbnail(&cache_root, path, 8, None).await;
+            assert_eq!(r.is_ok(), ok, "{path:?}: {r:?}");
+            assert!(!in_flight_has(&key), "{path:?}");
+        }
+    }
 
     #[tokio::test]
     async fn directory_is_rejected_as_source() {

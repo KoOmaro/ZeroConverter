@@ -56,14 +56,78 @@ pub fn inspect(input: &Path) -> Result<AudioSpec, AppError> {
 
 const FIRST_PACKET_ONLY: &str = "first packet only";
 
-/// Bit depth for WAV, FLAC and AIFF output: 24 when the source carries more
-/// than 16 bits (24-bit, 32-bit or float), so a lossless format never drops
-/// quality; 16 otherwise.
-pub fn lossless_bits(input: &Path) -> u32 {
+/// The bit depth WAV, FLAC and AIFF are written at, and what that does to
+/// the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Depth {
+    /// 24 when the source carries more than 16 bits, else 16.
+    pub bits: u32,
+    /// The source's own depth when it is deeper than `bits` (32-bit and
+    /// float sources are rounded to 24-bit): the output is then not a
+    /// lossless copy, and the result must say so.
+    pub reduced_from: Option<&'static str>,
+}
+
+/// See [`Depth`]: 24 bits for a source deeper than 16 (24-bit, 32-bit or
+/// float), so no format drops quality it could keep; 16 otherwise.
+pub fn lossless_depth(input: &Path) -> Depth {
     match super::probe::probe_audio(input) {
-        Ok(m) if m.bits_per_sample > 16 => 24,
-        _ => 16,
+        Ok(m) if m.bits_per_sample > 16 => Depth {
+            bits: 24,
+            reduced_from: match (m.float, m.bits_per_sample) {
+                (true, 64) => Some("64-bit float"),
+                (true, _) => Some("32-bit float"),
+                (false, b) if b > 24 => Some("32-bit"),
+                _ => None,
+            },
+        },
+        _ => Depth {
+            bits: 16,
+            reduced_from: None,
+        },
     }
+}
+
+/// Counts samples outside full scale, which `to_int` clips (only float
+/// sources, or a resampled peak, can have them).
+pub fn count_clipped(samples: &[f32]) -> u64 {
+    samples.iter().filter(|s| s.abs() > 1.0).count() as u64
+}
+
+/// The result message of a lossless encoder. `unchanged` is the message
+/// when the samples went over as they are; otherwise it says what was
+/// rounded and how many samples were clipped, and never says "lossless".
+pub fn lossless_message(format: &str, unchanged: String, depth: Depth, clipped: u64) -> String {
+    let mut text = match depth.reduced_from {
+        None => unchanged,
+        Some(from) => format!(
+            "Encoded to {format} at {bits}-bit: the {from} source was rounded to {bits}-bit",
+            bits = depth.bits
+        ),
+    };
+    if clipped > 0 {
+        text = text.replace(" lossless", "");
+        text.push_str(&format!(
+            "; {} sample{} above full scale {} clipped",
+            thousands(clipped),
+            if clipped == 1 { "" } else { "s" },
+            if clipped == 1 { "was" } else { "were" }
+        ));
+    }
+    text
+}
+
+/// 1234567 as "1,234,567".
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Decoding scales an N-bit sample by 1 / 2^(N-1); this is the exact
@@ -227,6 +291,29 @@ where
 mod tests {
     use super::*;
     use crate::test_utils::create_test_wav;
+
+    #[test]
+    fn lossless_message_names_rounding_and_clipping() {
+        let kept = Depth {
+            bits: 24,
+            reduced_from: None,
+        };
+        let same = || "Successfully encoded to FLAC (24-bit lossless)".to_string();
+        assert_eq!(lossless_message("FLAC", same(), kept, 0), same());
+        assert_eq!(
+            lossless_message("FLAC", same(), kept, 1_234_567),
+            "Successfully encoded to FLAC (24-bit); 1,234,567 samples above full scale were clipped"
+        );
+        let float = Depth {
+            bits: 24,
+            reduced_from: Some("32-bit float"),
+        };
+        assert_eq!(
+            lossless_message("FLAC", same(), float, 1),
+            "Encoded to FLAC at 24-bit: the 32-bit float source was rounded to 24-bit; 1 sample above full scale was clipped"
+        );
+        assert_eq!(count_clipped(&[0.0, 1.0, -1.0, 1.01, -2.0, f32::NAN]), 2);
+    }
 
     #[test]
     fn streaming_wav_is_bounded_and_preserves_frame_count() {

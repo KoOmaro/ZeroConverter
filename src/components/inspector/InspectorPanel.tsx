@@ -7,6 +7,7 @@ import { FileTypeIcon } from "../common/FileTypeIcon";
 import { useThumbnail } from "../../application/thumbnailService";
 import { findFormatByExtension } from "../../application/formatCatalog.mjs";
 import { optionSpecsFor } from "../../application/outputOptions.mjs";
+import { failureKeys } from "../../application/failureText.mjs";
 import { optionLabel, valueLabel } from "../options/OptionFields";
 
 interface InspectorPanelProps {
@@ -62,6 +63,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onOpenFile,
 }) => {
   const { t } = useTranslation();
+  const failureLabels = failureKeys(selectedJob?.failure);
   const isSelected = !!selectedJob || !!selectedPendingFile;
 
   // Local error state for Open File failures
@@ -261,8 +263,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
             {selectedJob?.failure && (
               <Section label={t("inspector.wentWrong")} tone="danger">
-                <MetaRow label={t("inspector.step")} value={selectedJob.failure.stage} />
-                <MetaRow label={t("inspector.kind")} value={selectedJob.failure.kind} />
+                <MetaRow label={t("inspector.step")} value={failureLabels.stage ? t(failureLabels.stage) : selectedJob.failure.stage} />
+                <MetaRow label={t("inspector.kind")} value={failureLabels.kind ? t(failureLabels.kind) : selectedJob.failure.kind} />
+                {failureLabels.advice && (
+                  <p className="mt-2 text-[12px] leading-relaxed text-text-primary">{t(failureLabels.advice)}</p>
+                )}
+                {/* The engine's own words, as it reported them (English). */}
                 <p className="mt-2 whitespace-pre-wrap break-words rounded-control bg-subtle p-2.5 font-mono text-[11px] leading-relaxed text-text-secondary select-text">
                   {selectedJob.failure.message}
                 </p>

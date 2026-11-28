@@ -6,6 +6,7 @@
 //   Best effort only: it never affects the conversion itself.
 // ==============================================================================
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Where the icon of `path` sits on the Desktop, if it is shown there.
 pub struct Spot {
@@ -149,6 +150,25 @@ mod shell {
     }
 }
 
+/// Whether `path` lies directly in one of `desktops` (names ignore case).
+/// Only those files have an icon on the Desktop; for every other file
+/// Explorer is not asked at all (asking walks every Desktop icon, across
+/// processes).
+pub fn on_desktop(path: &Path, desktops: &[PathBuf]) -> bool {
+    let key = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    // By the text, so it reads the same on every system.
+    let file = key(path);
+    let Some((parent, _)) = file.rsplit_once('\\') else {
+        return false;
+    };
+    desktops.iter().any(|d| key(d) == parent)
+}
+
 /// Reads the icon's spot before the swap. `None` when the file is not on the
 /// Desktop (or Explorer is not running).
 pub fn remember(path: &Path) -> Option<Spot> {
@@ -166,18 +186,110 @@ pub fn remember(path: &Path) -> Option<Spot> {
 /// Puts the new file's icon on the remembered spot. Explorer shows the new
 /// file a moment after it appears, so this waits for it, off the caller's
 /// thread.
+/// At most this many icons are being put back at once; beyond it an icon
+/// is left where Explorer puts it (best effort, never a thread per file).
+const MAX_RESTORERS: usize = 8;
+
+static RESTORERS: AtomicUsize = AtomicUsize::new(0);
+
+/// One of the [`MAX_RESTORERS`] places, given back when dropped.
+struct Restorer(&'static AtomicUsize);
+
+impl Restorer {
+    fn take(counter: &'static AtomicUsize, max: usize) -> Option<Self> {
+        counter
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for Restorer {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 pub fn restore(path: PathBuf, spot: Spot) {
+    let Some(place) = Restorer::take(&RESTORERS, MAX_RESTORERS) else {
+        super::debug("desktop icon left in place: too many at once");
+        return;
+    };
     #[cfg(windows)]
-    std::thread::spawn(move || {
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            if shell::place(&path, &spot) {
-                return;
-            }
-        }
-    });
+    {
+        let _ = std::thread::Builder::new()
+            .name("zc-desktop-icon".into())
+            .spawn(move || {
+                let _place = place;
+                let started = std::time::Instant::now();
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if shell::place(&path, &spot) {
+                        super::debug(&format!(
+                            "desktop icon placed after {:?}",
+                            started.elapsed()
+                        ));
+                        return;
+                    }
+                }
+                super::debug("desktop icon not placed: Explorer did not show it in 2 s");
+            });
+    }
     #[cfg(not(windows))]
-    let _ = (path, spot);
+    let _ = (path, spot, place);
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn only_files_on_a_desktop_ask_explorer() {
+        let desktops = [
+            PathBuf::from("C:\\Users\\me\\Desktop"),
+            PathBuf::from("C:\\Users\\Public\\Desktop\\"),
+        ];
+        assert!(on_desktop(
+            Path::new("C:\\Users\\me\\Desktop\\a.webp"),
+            &desktops
+        ));
+        assert!(on_desktop(
+            Path::new("c:/users/ME/desktop/a.webp"),
+            &desktops
+        ));
+        assert!(on_desktop(
+            Path::new("C:\\Users\\Public\\Desktop\\a.webp"),
+            &desktops
+        ));
+        assert!(!on_desktop(
+            Path::new("C:\\Users\\me\\Desktop\\sub\\a.webp"),
+            &desktops
+        ));
+        assert!(!on_desktop(
+            Path::new("C:\\Users\\me\\Pictures\\a.webp"),
+            &desktops
+        ));
+        assert!(!on_desktop(
+            Path::new("C:\\Users\\me\\Desktop2\\a.webp"),
+            &desktops
+        ));
+        assert!(!on_desktop(
+            Path::new("C:\\Users\\me\\Desktop\\a.webp"),
+            &[]
+        ));
+    }
+
+    #[test]
+    fn icon_restorers_are_capped() {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let held: Vec<_> = (0..3).filter_map(|_| Restorer::take(&COUNTER, 3)).collect();
+        assert_eq!(held.len(), 3);
+        assert!(Restorer::take(&COUNTER, 3).is_none(), "full");
+        drop(held);
+        assert!(Restorer::take(&COUNTER, 3).is_some(), "given back");
+    }
 }
 
 #[cfg(all(test, windows))]

@@ -10,6 +10,8 @@ interface ManifestCardProps {
   isSelected: boolean;
   onSelect: (id: string) => void;
   onRemove: (id: string) => void;
+  /** While a submission is under way the file cannot be removed. */
+  removeDisabled?: boolean;
 }
 
 const formatSize = (bytes: number) => {
@@ -24,6 +26,7 @@ const ManifestCardInner: React.FC<ManifestCardProps> = ({
   isSelected,
   onSelect,
   onRemove,
+  removeDisabled = false,
 }) => {
   const { t } = useTranslation();
   const isError = file.status === 'Error' || file.status === 'Unsupported';
@@ -86,8 +89,9 @@ const ManifestCardInner: React.FC<ManifestCardProps> = ({
           e.stopPropagation();
           onRemove(file.id);
         }}
+        disabled={removeDisabled}
         data-press="icon"
-        className="absolute end-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-control bg-app/80 text-text-secondary opacity-0 hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100"
+        className="absolute end-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-control bg-app/80 text-text-secondary opacity-0 hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100 disabled:hidden"
         title={t("queue.remove", { name: file.name })}
         aria-label={t("queue.remove", { name: file.name })}
       >
@@ -105,6 +109,7 @@ export const ManifestCard = React.memo(ManifestCardInner, (prev, next) => {
     prev.file.status === next.file.status &&
     prev.file.path === next.file.path &&
     prev.file.sizeBytes === next.file.sizeBytes &&
-    prev.isSelected === next.isSelected
+    prev.isSelected === next.isSelected &&
+    prev.removeDisabled === next.removeDisabled
   );
 });

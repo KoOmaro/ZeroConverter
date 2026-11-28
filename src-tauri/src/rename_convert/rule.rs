@@ -29,10 +29,10 @@ impl Modifiers {
     }
 }
 
-/// `photo.jpg&@1080+` → (`photo.jpg`, keep + 1080 px + options window).
-pub fn split_modifiers(name: &str) -> (&str, Modifiers) {
+fn peel_modifiers(name: &str, allow_any_size: bool) -> (&str, Modifiers) {
     let mut m = Modifiers::default();
     let mut rest = name;
+    let max_digits = if allow_any_size { 9 } else { 5 };
     loop {
         if !m.ask_options && rest.ends_with(OPTIONS_SUFFIX) {
             m.ask_options = true;
@@ -45,15 +45,30 @@ pub fn split_modifiers(name: &str) -> (&str, Modifiers) {
             .is_none()
             .then(|| rest.rsplit_once(SIZE_MARK))
             .flatten()
-            .filter(|(_, n)| !n.is_empty() && n.len() <= 5 && n.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|(_, n)| {
+                !n.is_empty() && n.len() <= max_digits && n.bytes().all(|b| b.is_ascii_digit())
+            })
             .and_then(|(head, n)| n.parse::<u32>().ok().map(|n| (head, n)))
-            .filter(|(_, n)| SIZE_RANGE.contains(n))
+            .filter(|(_, n)| allow_any_size || SIZE_RANGE.contains(n))
         {
             m.max_size = Some(size);
             rest = head;
         } else {
             return (rest, m);
         }
+    }
+}
+
+/// `photo.jpg&@1080+` → (`photo.jpg`, keep + 1080 px + options window).
+/// With `+`, out-of-range `@N` values (`photo.webp@20000+`) still reach the
+/// options window so its field can show the range error instead of leaving the
+/// typed marks on disk.
+pub fn split_modifiers(name: &str) -> (&str, Modifiers) {
+    let candidate = peel_modifiers(name, true);
+    if candidate.1.ask_options {
+        candidate
+    } else {
+        peel_modifiers(name, false)
     }
 }
 
@@ -451,9 +466,32 @@ mod tests {
             assert_eq!(split_modifiers(name), ("a.jpg", full), "{name}");
         }
         assert_eq!(split_modifiers("a.jpg"), ("a.jpg", Modifiers::default()));
-        // Out of range or not a number: not a size mark.
+        // Out of range without `+` or not a number: not a size mark.
         assert_eq!(split_modifiers("a.jpg@8").1.max_size, None);
         assert_eq!(split_modifiers("a.jpg@99999").1.max_size, None);
+        // With `+`, out-of-range numbers open the options window so it explains the bounds.
+        assert_eq!(
+            split_modifiers("e.webp@20000+"),
+            (
+                "e.webp",
+                Modifiers {
+                    ask_options: true,
+                    keep_original: false,
+                    max_size: Some(20_000),
+                }
+            )
+        );
+        assert_eq!(
+            split_modifiers("e.webp+@0"),
+            (
+                "e.webp",
+                Modifiers {
+                    ask_options: true,
+                    keep_original: false,
+                    max_size: Some(0),
+                }
+            )
+        );
         assert_eq!(
             split_modifiers("me@home.jpg"),
             ("me@home.jpg", Modifiers::default())

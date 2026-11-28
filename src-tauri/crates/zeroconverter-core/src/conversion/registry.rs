@@ -81,7 +81,7 @@ impl ConverterRegistry {
         let handler = self.handler(&family).ok_or_else(|| {
             AppError::Registry(format!("No handler found for family {:?}", family))
         })?;
-        handler.validate(request)
+        handler.validate(&declared(handler.as_ref(), request))
     }
 
     pub fn execute(
@@ -92,7 +92,7 @@ impl ConverterRegistry {
         let handler = self.handler(&family).ok_or_else(|| {
             AppError::Registry(format!("No handler found for family {:?}", family))
         })?;
-        handler.execute(request)
+        handler.execute(&declared(handler.as_ref(), request))
     }
 
     pub fn execute_with(
@@ -104,7 +104,14 @@ impl ConverterRegistry {
         let handler = self.handler(&family).ok_or_else(|| {
             AppError::Registry(format!("No handler found for family {:?}", family))
         })?;
-        handler.execute_with(request, ctx)
+        handler.execute_with(&declared(handler.as_ref(), request), ctx)
+    }
+
+    /// Whether converting to `target` in `family` runs FFmpeg
+    /// (`ConverterHandler::needs_ffmpeg`); `false` for a family with no handler.
+    pub fn needs_ffmpeg(&self, family: &AssetFamily, target: &str) -> bool {
+        self.handler(family)
+            .is_some_and(|handler| handler.needs_ffmpeg(target))
     }
 
     /// Family-scoped format descriptor lookup.
@@ -120,6 +127,18 @@ impl ConverterRegistry {
         find_descriptor(handler.format_descriptors(), format)
             .copied()
             .ok_or_else(|| AppError::Validate(format!("Unsupported output format: {}", format)))
+    }
+}
+
+/// The request as the handler sees it: options limited to the keys the
+/// target declares (`ConverterHandler::output_options`) and the job's own
+/// keys. Every caller (queue, preflight, rename, CLI, pipeline) goes through
+/// the registry, so one projection covers them all.
+fn declared(handler: &dyn ConverterHandler, request: &ConversionRequest) -> ConversionRequest {
+    let specs = handler.output_options(&request.output_format.0);
+    ConversionRequest {
+        options: super::options::declared_only(&request.options, &specs),
+        ..request.clone()
     }
 }
 
@@ -640,5 +659,136 @@ mod tests {
             .unwrap();
         assert_eq!(desc.id, "wav");
         assert_eq!(desc.canonical_extension, "wav");
+    }
+
+    // ═══════════════════════════════════════════
+    // Undeclared options are ignored
+    // ═══════════════════════════════════════════
+
+    fn png_input() -> tempfile::NamedTempFile {
+        let file = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile()
+            .expect("temp png");
+        image::RgbaImage::new(4, 4)
+            .save_with_format(file.path(), image::ImageFormat::Png)
+            .expect("write png");
+        file
+    }
+
+    fn request_for(
+        family: AssetFamily,
+        input: &Path,
+        target: &str,
+        options: serde_json::Value,
+    ) -> ConversionRequest {
+        crate::test_utils::make_request(family, input, Path::new("out.tmp"), target, Some(options))
+    }
+
+    #[test]
+    fn a_key_the_target_does_not_declare_is_ignored() {
+        let r = full_registry();
+        let png = png_input();
+        // PNG declares no quality, so a quality the encoder ignores is not checked.
+        let bad_quality = serde_json::json!({ "quality": 0, "overwrite": true });
+        r.validate(
+            AssetFamily::Image,
+            &request_for(AssetFamily::Image, png.path(), "webp", bad_quality.clone()),
+        )
+        .expect_err("WebP declares quality (through webp_mode)");
+        r.validate(
+            AssetFamily::Image,
+            &request_for(AssetFamily::Image, png.path(), "bmp", bad_quality.clone()),
+        )
+        .expect("BMP has no quality: the key is ignored");
+        r.validate(
+            AssetFamily::Image,
+            &request_for(AssetFamily::Image, png.path(), "jpg", bad_quality),
+        )
+        .expect_err("JPG declares quality, so 0 is refused");
+
+        // GIF from a video takes no setting; MP4 checks its own.
+        let avi = crate::test_utils::create_malformed_file(
+            crate::test_utils::MalformedMode::Garbage,
+            "avi",
+        );
+        let video_keys = serde_json::json!({ "max_height": 100, "quality": 0 });
+        r.validate(
+            AssetFamily::Video,
+            &request_for(AssetFamily::Video, avi.path(), "gif", video_keys.clone()),
+        )
+        .expect("GIF ignores quality and max_height");
+        r.validate(
+            AssetFamily::Video,
+            &request_for(AssetFamily::Video, avi.path(), "mp4", video_keys),
+        )
+        .expect_err("MP4 declares both");
+        // Upper case target names are the same target.
+        r.validate(
+            AssetFamily::Video,
+            &request_for(
+                AssetFamily::Video,
+                avi.path(),
+                "MP4",
+                serde_json::json!({ "max_height": 100 }),
+            ),
+        )
+        .expect_err("MP4 declares max_height");
+    }
+
+    #[test]
+    fn request_keys_and_malformed_options_survive_the_projection() {
+        let options = serde_json::json!({
+            "overwrite": true, "confirm_large": true, "quality": 0, "unknown": 1
+        });
+        let projected = crate::conversion::options::declared_only(&options, &[]);
+        assert_eq!(
+            projected,
+            serde_json::json!({ "overwrite": true, "confirm_large": true })
+        );
+        // Not an object: passed on as it is, so the family reports it.
+        let odd = serde_json::json!([1, 2]);
+        assert_eq!(crate::conversion::options::declared_only(&odd, &[]), odd);
+    }
+
+    #[test]
+    fn opus_ignores_a_sample_rate_it_does_not_declare() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let wav = dir.path().join("noise.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec).expect("wav");
+        let mut x = 7u32;
+        for _ in 0..8_820 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            writer.write_sample((x >> 18) as i16).expect("sample");
+        }
+        writer.finalize().expect("finalize");
+        let r = full_registry();
+        let run = |name: &str, options: serde_json::Value| {
+            let out = dir.path().join(name);
+            let request = crate::test_utils::make_request(
+                AssetFamily::Audio,
+                &wav,
+                &out,
+                "opus",
+                Some(options),
+            );
+            r.validate(AssetFamily::Audio, &request).expect("valid");
+            crate::conversion::pipeline::convert(
+                &r,
+                &request,
+                &crate::conversion::traits::ExecContext::none(),
+            )
+            .expect("convert");
+            std::fs::read(&out).expect("output")
+        };
+        let plain = run("plain.opus", serde_json::json!({}));
+        let asked = run("asked.opus", serde_json::json!({ "sample_rate": 16_000 }));
+        assert!(plain == asked, "the same inputs give the same file");
     }
 }

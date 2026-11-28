@@ -73,8 +73,9 @@ impl JobManager {
         pipeline: Arc<ConversionPipeline>,
     ) -> Vec<String> {
         let mut ids = Vec::new();
+        let batch_id = Uuid::new_v4().to_string();
         for req in requests {
-            let id = self.create_job(req.clone());
+            let id = self.create_job_in_batch(req.clone(), Some(batch_id.clone()));
             ids.push(id.clone());
 
             let manager = Arc::clone(self);
@@ -116,8 +117,11 @@ impl JobManager {
                     // budget until pipeline validation rejects it.
                     let budget = manager.memory_budget_mib;
                     let admission_request = request.clone();
+                    let needs_ffmpeg = pipeline
+                        .registry()
+                        .needs_ffmpeg(&request.family, &request.output_format.0);
                     let cost = tokio::task::spawn_blocking(move || {
-                        admission::estimate_permits(&admission_request, budget)
+                        admission::estimate_permits(&admission_request, budget, needs_ffmpeg)
                     })
                     .await
                     .unwrap_or(budget);
@@ -160,11 +164,20 @@ impl JobManager {
     }
 
     pub fn create_job(&self, request: ConversionRequest) -> String {
+        self.create_job_in_batch(request, None)
+    }
+
+    pub(crate) fn create_job_in_batch(
+        &self,
+        request: ConversionRequest,
+        batch_id: Option<String>,
+    ) -> String {
         let id = Uuid::new_v4().to_string();
         if let Some(guard) = zero_fs::InputGuard::hold(std::path::Path::new(&request.input_path)) {
             self.input_guards.lock().unwrap().insert(id.clone(), guard);
         }
-        let job = ConversionJob::new(id.clone(), request);
+        let mut job = ConversionJob::new(id.clone(), request);
+        job.batch_id = batch_id;
         let mut jobs = self.jobs.lock().unwrap();
         jobs.insert(id.clone(), job);
         // Create before submit_batch spawns: cancel_job must work in Queued.
@@ -237,8 +250,26 @@ impl JobManager {
             .replace("\\", "/");
 
         let mut jobs = self.jobs.lock().unwrap();
+        let batch_id = jobs.get(id).and_then(|j| j.batch_id.clone());
 
         for job in jobs.values() {
+            // A finished job of this batch wrote its output: a later job of the
+            // batch must not replace it, even when the user chose Overwrite.
+            // Files that existed before the batch are not covered here.
+            if job.id != id
+                && batch_id.is_some()
+                && job.batch_id == batch_id
+                && job.status == JobStatus::Completed
+            {
+                let written = job
+                    .result
+                    .as_ref()
+                    .and_then(|r| r.output_path.as_deref())
+                    .unwrap_or(&job.request.output_path);
+                if written.to_lowercase().replace('\\', "/") == key {
+                    return Ok(OutputReservationAttempt::Protected);
+                }
+            }
             if job.id != id && !job.status.is_terminal() {
                 let input = job.request.input_path.to_lowercase().replace('\\', "/");
                 if input == key {
@@ -246,6 +277,12 @@ impl JobManager {
                 }
                 if let Some(ref res) = job.reserved_output_path {
                     if res == &key {
+                        // An earlier item of this batch, still running: the
+                        // later one takes the next free name, as it does once
+                        // that item is done. Another batch's is a conflict.
+                        if batch_id.is_some() && job.batch_id == batch_id {
+                            return Ok(OutputReservationAttempt::Protected);
+                        }
                         return Ok(OutputReservationAttempt::AlreadyReserved);
                     }
                 }

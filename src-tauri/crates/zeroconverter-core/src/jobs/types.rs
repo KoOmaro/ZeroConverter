@@ -107,6 +107,10 @@ pub struct ConversionJob {
     pub failure: Option<JobFailure>,
     pub result: Option<ConversionResult>,
     pub reserved_output_path: Option<String>,
+    /// The `submit_batch` call that created the job. Outputs written by one
+    /// job of a batch are never replaced by a later job of the same batch.
+    #[serde(default)]
+    pub batch_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -130,6 +134,7 @@ impl ConversionJob {
             failure: None,
             result: None,
             reserved_output_path: None,
+            batch_id: None,
             created_at: now,
             updated_at: now,
         }

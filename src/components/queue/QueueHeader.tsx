@@ -10,6 +10,8 @@ interface QueueHeaderProps {
   onClearAll?: () => void;
   onResetBatch?: () => void;
   onAddFiles?: () => void;
+  /** The listed files are being submitted: they cannot be cleared meanwhile. */
+  isSubmitting?: boolean;
 }
 
 export const QueueHeader: React.FC<QueueHeaderProps> = ({
@@ -18,6 +20,7 @@ export const QueueHeader: React.FC<QueueHeaderProps> = ({
   onClearAll,
   onResetBatch,
   onAddFiles,
+  isSubmitting = false,
 }) => {
   const { t } = useTranslation();
   const hasJobs = summary && (summary.queued > 0 || summary.running > 0);
@@ -55,7 +58,7 @@ export const QueueHeader: React.FC<QueueHeaderProps> = ({
 
       <div className="relative flex items-center gap-1">
         {hasPending && onClearAll && (
-          <button onClick={onClearAll} type="button" className="zc-btn zc-btn-sm zc-btn-ghost">
+          <button onClick={onClearAll} type="button" disabled={isSubmitting} className="zc-btn zc-btn-sm zc-btn-ghost">
             <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
             {t("queue.clearAll")}
           </button>

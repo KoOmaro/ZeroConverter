@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { quickJob, type QuickJobInfo } from "../../application/renameConvert";
-import { requestOptions, withValue, type OptionValues } from "../../application/outputOptions.mjs";
+import { draftKey, liveDrafts, quickRequest, withValue, type DraftError, type OptionValues } from "../../application/outputOptions.mjs";
+import { loadQuickState } from "../../application/quickState.mjs";
 import { OptionFields } from "../options/OptionFields";
 
 interface QuickConvertProps {
@@ -17,34 +18,56 @@ interface QuickConvertProps {
  */
 export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
   const { t } = useTranslation();
+  // Nothing is shown or sent until the job and the saved values are both in.
+  const [status, setStatus] = useState<"loading" | "ready" | "gone">("loading");
   const [info, setInfo] = useState<QuickJobInfo | null>(null);
   const [values, setValues] = useState<OptionValues>({});
   const [maxSide, setMaxSide] = useState<string>("");
+  // The field's own "cannot read this" flag (letters in a number field).
+  const [maxSideBad, setMaxSideBad] = useState(false);
+  // Option fields whose typed text cannot be sent yet, by `draftKey`.
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, DraftError>>(new Map());
   const headerRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    quickJob.info(id).then(setInfo).catch(() => setInfo(null));
-    quickJob.savedValues().then(setValues).catch(() => {});
+    let cancelled = false;
+    setStatus("loading");
+    loadQuickState(quickJob.info(id), quickJob.savedValues()).then((state) => {
+      if (cancelled) return;
+      setInfo(state.info);
+      setValues(state.values);
+      setMaxSide(state.maxSide);
+      setStatus(state.status);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
+  const ready = status === "ready" && info !== null;
 
   const specs = (info?.options ?? []).filter((spec) => spec.quick);
   const resizable = (info?.options ?? []).some((spec) => spec.key === "resize_mode");
   const maxSideLimit = info?.options.find((spec) => spec.key === "resize_width")?.max;
 
+  const request = ready ? quickRequest(info, values, maxSide, maxSideBad) : null;
+  const sizeError = request && !request.ok
+    ? request.error === "range" && request.max !== undefined
+      ? t("option.invalidRange", { min: request.min, max: request.max })
+      : t("option.invalidInteger")
+    : null;
+  // Only drafts of options still shown block; one hidden by its switch is forgotten.
+  const section = ready ? [{ family: info.family, target: info.target, specs }] : [];
+  const blocking = ready ? liveDrafts(drafts, section, values) : drafts;
+  const canConvert = !!request?.ok && blocking.size === 0;
+  useEffect(() => {
+    if (ready) setDrafts((prev) => liveDrafts(prev, section, values));
+  }, [ready, values]);
+
   const confirm = () => {
-    if (!info) return;
-    const side = Number(maxSide);
-    const resize = resizable && side > 0;
-    quickJob
-      .confirm(id, {
-        ...requestOptions(specs, values, info.family, info.target),
-        ...(resizable
-          ? { resize_mode: resize ? "fit_box" : "none", resize_width: resize ? side : null, resize_height: resize ? side : null }
-          : {}),
-      })
-      .catch(() => {});
+    if (!request?.ok || !canConvert) return;
+    quickJob.confirm(id, request.options).catch(() => {});
   };
   const cancel = () => {
     quickJob.cancel(id).catch(() => {});
@@ -102,7 +125,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
 
       <div className="min-h-0 flex-1 overflow-y-auto">
       <div ref={bodyRef} className="space-y-5 px-4 pb-4">
-        {info ? (
+        {ready ? (
           <p className="truncate text-[15px] font-medium" title={info.name}>
             <span className="text-text-secondary">{stem}.</span>
             <span className="font-mono text-text-tertiary">{info.source}</span>
@@ -110,16 +133,18 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
             <span className="font-mono text-accent-strong">{info.target}</span>
           </p>
         ) : (
-          <p className="text-[13px] text-text-tertiary">{t("quick.gone")}</p>
+          <p className="text-[13px] text-text-tertiary" role="status">
+            {status === "loading" ? t("quick.loading") : t("quick.gone")}
+          </p>
         )}
 
-        {info?.large_bytes && (
+        {ready && info.large_bytes && (
           <p className="text-[12px] leading-snug text-warning" role="note">
             {t("quick.largeFile", { size: formatLargeSize(info.large_bytes) })}
           </p>
         )}
 
-        {info && specs.length > 0 && (
+        {ready && specs.length > 0 && (
           <OptionFields
             idPrefix="quick"
             specs={specs}
@@ -127,10 +152,21 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
             family={info.family}
             target={info.target}
             onChange={(spec, value) => setValues((prev) => withValue(prev, spec, info.family, info.target, value))}
+            onDraftError={(spec, draft) =>
+              setDrafts((prev) => {
+                const key = draftKey(info.family, info.target, spec);
+                if (!draft && !prev.has(key)) return prev;
+                const next = new Map(prev);
+                if (draft) next.set(key, draft);
+                else next.delete(key);
+                return next;
+              })
+            }
+            drafts={drafts}
           />
         )}
 
-        {resizable && (
+        {ready && resizable && (
           <div className="space-y-1.5">
             <label htmlFor="quick-size" className="type-control-label text-text-secondary">{t("quick.longestSide")}</label>
             <input
@@ -142,10 +178,20 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
               max={maxSideLimit}
               placeholder={t("quick.original")}
               value={maxSide}
-              onChange={(e) => setMaxSide(e.target.value)}
+              onChange={(e) => {
+                setMaxSide(e.target.value);
+                setMaxSideBad(e.target.validity.badInput);
+              }}
+              aria-invalid={sizeError ? true : undefined}
+              aria-describedby={sizeError ? "quick-size-error" : undefined}
               className="zc-field font-mono"
               autoFocus={specs.length === 0}
             />
+            {sizeError && (
+              <p id="quick-size-error" role="alert" className="text-[12px] leading-snug text-danger">
+                {sizeError}
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -162,7 +208,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
         <button
           type="button"
           onClick={confirm}
-          disabled={!info}
+          disabled={!canConvert}
           className="h-8 rounded-control bg-accent px-4 text-[13px] font-medium text-on-accent transition-colors duration-150 hover:bg-accent-hover disabled:opacity-40"
         >
           {t("quick.convert")}

@@ -39,9 +39,21 @@ fn image_permits(pixels: u64, file_bytes: u64, budget_mib: u32) -> u32 {
     permits_for_bytes(working_set, budget_mib)
 }
 
+/// Audio that FFmpeg writes (M4A, AAC) runs FFmpeg and ffprobe, whose memory
+/// does not follow the input's size: each such job costs at least this share
+/// of the budget, so at most this many run at once (video takes all of it).
+const FFMPEG_AUDIO_SLOTS: u32 = 4;
+
 /// Returns a bounded weighted semaphore cost. Unreadable headers and unfamiliar
 /// families consume the full budget; validation remains the pipeline's job.
-pub(super) fn estimate_permits(request: &ConversionRequest, budget_mib: u32) -> u32 {
+/// `needs_ffmpeg` is the registry's answer for the request's target
+/// (`ConverterRegistry::needs_ffmpeg`), passed in so admission and the
+/// capabilities read one rule.
+pub(super) fn estimate_permits(
+    request: &ConversionRequest,
+    budget_mib: u32,
+    needs_ffmpeg: bool,
+) -> u32 {
     let input = std::path::Path::new(&request.input_path);
     let Ok(metadata) = std::fs::metadata(input) else {
         return budget_mib;
@@ -63,13 +75,18 @@ pub(super) fn estimate_permits(request: &ConversionRequest, budget_mib: u32) -> 
         AssetFamily::Audio => {
             // Compressed audio may expand substantially; the conversion handlers
             // still enforce their own decoding constraints.
-            permits_for_bytes(
+            let own = permits_for_bytes(
                 metadata
                     .len()
                     .saturating_mul(8)
                     .saturating_add(JOB_OVERHEAD_MIB * MIB),
                 budget_mib,
-            )
+            );
+            if needs_ffmpeg {
+                own.max(budget_mib / FFMPEG_AUDIO_SLOTS)
+            } else {
+                own
+            }
         }
         _ => budget_mib,
     }
@@ -105,7 +122,26 @@ mod tests {
             output_format: crate::conversion::types::OutputFormat("png".to_owned()),
             options: serde_json::json!({}),
         };
-        assert_eq!(estimate_permits(&request, 256), 256);
+        assert_eq!(estimate_permits(&request, 256, false), 256);
+    }
+
+    #[test]
+    fn audio_ffmpeg_writes_costs_a_quarter_of_the_budget() {
+        let wav = crate::test_utils::create_test_wav(1, 8_000, 10);
+        let request = |target: &str| {
+            crate::test_utils::make_request(
+                AssetFamily::Audio,
+                wav.path(),
+                std::path::Path::new("out.tmp"),
+                target,
+                None,
+            )
+        };
+        assert_eq!(estimate_permits(&request("mp3"), 1024, false), 33);
+        assert_eq!(estimate_permits(&request("m4a"), 1024, true), 256);
+        assert_eq!(estimate_permits(&request("aac"), 256, true), 64);
+        // Never more than the budget, whatever the input's own cost.
+        assert!(estimate_permits(&request("m4a"), 256, true) <= 256);
     }
 
     #[test]

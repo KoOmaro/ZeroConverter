@@ -44,7 +44,7 @@ The interface comes in 12 languages: English, Türkçe, Deutsch, Español, Fran�
 
 ## Formats
 
-26 image, texture, HDR and audio formats, converted locally and offline. Everything is pure Rust except MP3 encoding (LAME, LGPL). Video, and writing M4A or AAC, are the exceptions: they run through FFmpeg: one already on the PC is used, otherwise it is downloaded once from Settings → Video or on first use (see [Video](#video)).
+26 image, texture, HDR and audio formats, converted locally and offline. Everything is pure Rust except MP3 encoding (LAME, LGPL) and lossy WebP encoding (libwebp, BSD-3-Clause, C code built from source). Video, and writing M4A or AAC, are the exceptions: they run through FFmpeg: one already on the PC is used, otherwise it is downloaded once from Settings → Video or on first use (see [Video](#video)).
 
 | | Read and write | Read only | Write only |
 |---|---|---|---|
@@ -54,13 +54,13 @@ The interface comes in 12 languages: English, Türkçe, Deutsch, Español, Fran�
 | **Audio** | WAV, MP3, FLAC, AIFF, Opus; M4A and AAC (written with FFmpeg) | OGG Vorbis | |
 | **Video** (FFmpeg) | MP4, MKV, MOV, WebM | AVI | GIF; audio out as WAV, MP3, FLAC, AIFF, Opus, M4A, AAC |
 
-Known limits: Windows only; animated GIF input is rejected; EXR/HDR written to 8/16-bit formats is clamped to 0–1 (no tone mapping); multi-layer PSD is read as its flattened composite; DDS/KTX2 read a single 2D surface (no mip chains, arrays or cube maps).
+Known limits: Windows only; animated GIF input is rejected; EXR/HDR written to 8/16-bit formats is clamped to 0–1 (no tone mapping); multi-layer PSD is read as its flattened composite (transparent only when the file marks its extra channel as the composite's transparency; a saved selection is ignored); DDS reads the top level of a 2D texture (smaller mip levels are not kept; no arrays, volumes or cube maps) and can write a full mip chain; KTX2 reads only a single-level 2D RGBA8 file.
 
 ### Video
 
 Video is about **not re-encoding**. Changing the container (MP4 ↔ MKV ↔ MOV, and WebM when the streams allow) copies the streams (`-c copy`), so it takes seconds, not minutes, and loses nothing; only streams the target container cannot hold are re-encoded. Re-encodes: MP4/MOV/MKV with H.264 + AAC, WebM with VP9 + Opus, GIF (two-pass palette), and audio extraction. Video makes no speed claim; FFmpeg does the work.
 
-FFmpeg is **not in the installer**. The first time you convert a video, ZeroConverter asks, then downloads one pinned **LGPL** Windows build from GitHub (FFmpeg-Builds, formerly BtbN/FFmpeg-Builds), checks it against a pinned SHA-256 and keeps it in the app data folder. An `ffmpeg` and `ffprobe` already on `PATH` are used instead if no downloaded copy exists. Apart from that and the update check, nothing in the app touches the network. Renaming a video's extension in Explorer converts it too (rename-to-convert); if FFmpeg has not been downloaded yet, the rename is reverted with a notice.
+FFmpeg is **not in the installer**. The first time you convert a video, ZeroConverter asks, then downloads one pinned **LGPL** Windows build from GitHub (FFmpeg-Builds, formerly BtbN/FFmpeg-Builds), checks it against a pinned SHA-256 and keeps it in the app data folder. FFmpeg-Builds removes old builds after a while; when the pinned one is gone, the app downloads the project's current LGPL 8.1 build instead and checks it against the SHA-256 published with it. An `ffmpeg` and `ffprobe` already on `PATH` are used instead if no downloaded copy exists. Apart from that and the update check, nothing in the app touches the network. Renaming a video's extension in Explorer converts it too (rename-to-convert); if FFmpeg has not been downloaded yet, the rename is reverted with a notice.
 
 **H.264 without x264.** The build is LGPL, so it has no x264/x265. H.264 is encoded with whichever of NVENC, Intel QSV, AMD AMF, Windows Media Foundation (`h264_mf`) or OpenH264 the machine has, tried in that order. WebM uses libvpx-vp9. HEVC/H.264/AAC copied between containers are never re-encoded at all. Licensing details and the route table: [docs/VIDEO.md](docs/VIDEO.md).
 
@@ -73,7 +73,7 @@ Rename a file's extension in Explorer to a format ZeroConverter can write, and i
   - `&` keeps the original file, or sends it to the Recycle Bin when **Keep the original file** is on in Settings: `photo.webp&`
   - `@N` limits the longer side to N pixels (images): `photo.webp@512`
   - `+` opens a small window for quality and size first: `photo.webp+`
-- **Folders:** rename a folder to `Album.webp` and the files inside it are converted (up to 2,000); the folder keeps its name.
+- **Folders:** rename a folder to `Album.webp` and the files inside it are converted (up to 2,000); the folder keeps its name. Hidden and system files are skipped. Adding `+` to a folder name does not open the options window: the folder gets its name back and nothing is converted.
 - **Hidden extensions:** works when Explorer hides file extensions.
 - **Right-click menu:** a per-user **ZeroConverter** submenu on supported files, no admin rights needed. It can be turned off in Settings and is removed on uninstall.
 

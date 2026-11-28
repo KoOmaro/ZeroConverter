@@ -1,5 +1,5 @@
 use super::*;
-use crate::conversion::types::{AssetFamily, ConversionRequest, OutputFormat};
+use crate::conversion::types::{AssetFamily, ConversionRequest, ConversionResult, OutputFormat};
 use crate::jobs::types::JobFailure;
 use crate::jobs::{JobFailureKind, JobStage};
 use serde_json::json;
@@ -520,6 +520,86 @@ fn reserve_output_path_succeeds_if_previous_job_is_terminal() {
 
     let id2 = mgr.create_job(dummy_request());
     assert!(mgr.reserve_output_path(&id2, "/out/reused.png").is_ok());
+}
+
+#[test]
+fn batch_output_is_protected_from_a_later_job_of_the_same_batch() {
+    let mgr = make_manager();
+    let batch = Some("batch-1".to_string());
+    let first = mgr.create_job_in_batch(dummy_request(), batch.clone());
+    let later = mgr.create_job_in_batch(dummy_request(), batch);
+    let other_batch = mgr.create_job_in_batch(dummy_request(), Some("batch-2".to_string()));
+    let no_batch = mgr.create_job(dummy_request());
+
+    assert_eq!(
+        mgr.try_reserve_output_path(&first, "/out/rock.webp")
+            .unwrap(),
+        OutputReservationAttempt::Reserved
+    );
+    mgr.finalize_job(
+        &first,
+        ConversionResult {
+            success: true,
+            output_path: Some("/out/rock.webp".into()),
+            message: String::new(),
+            input_integrity: None,
+            output_integrity: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        mgr.try_reserve_output_path(&later, "/OUT/rock.webp")
+            .unwrap(),
+        OutputReservationAttempt::Protected
+    );
+    // Other batches and plain jobs keep the old behaviour.
+    assert_eq!(
+        mgr.try_reserve_output_path(&other_batch, "/out/rock.webp")
+            .unwrap(),
+        OutputReservationAttempt::Reserved
+    );
+    assert_eq!(
+        mgr.try_reserve_output_path(&no_batch, "/out/other.webp")
+            .unwrap(),
+        OutputReservationAttempt::Reserved
+    );
+}
+
+/// Two items of one batch aiming at the same name: the later one moves to
+/// the next free name whether the earlier is still running or done, so the
+/// result does not depend on timing. Another batch's live reservation
+/// remains a conflict.
+#[test]
+fn a_live_reservation_of_the_same_batch_protects_its_name() {
+    let mgr = make_manager();
+    let batch = Some("batch-1".to_string());
+    let first = mgr.create_job_in_batch(dummy_request(), batch.clone());
+    let later = mgr.create_job_in_batch(dummy_request(), batch);
+    let other_batch = mgr.create_job_in_batch(dummy_request(), Some("batch-2".to_string()));
+    let no_batch = mgr.create_job(dummy_request());
+
+    assert_eq!(
+        mgr.try_reserve_output_path(&first, "/out/rock.webp")
+            .unwrap(),
+        OutputReservationAttempt::Reserved
+    );
+    // `first` is still running.
+    assert_eq!(
+        mgr.try_reserve_output_path(&later, "/OUT/rock.webp")
+            .unwrap(),
+        OutputReservationAttempt::Protected
+    );
+    assert_eq!(
+        mgr.try_reserve_output_path(&other_batch, "/out/rock.webp")
+            .unwrap(),
+        OutputReservationAttempt::AlreadyReserved
+    );
+    assert_eq!(
+        mgr.try_reserve_output_path(&no_batch, "/out/rock.webp")
+            .unwrap(),
+        OutputReservationAttempt::AlreadyReserved
+    );
 }
 
 // ═══════════════════════════════════════════

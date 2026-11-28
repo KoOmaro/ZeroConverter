@@ -68,6 +68,11 @@ impl ConverterHandler for AudioHandler {
             .map_or_else(Vec::new, |module| module.options.to_vec())
     }
 
+    /// M4A and AAC: no pure-Rust encoder, FFmpeg writes them.
+    fn needs_ffmpeg(&self, target: &str) -> bool {
+        formats::find(target).is_some_and(|module| module.via_ffmpeg())
+    }
+
     fn validate(&self, request: &ConversionRequest) -> Result<(), AppError> {
         validate::validate_audio(request)
     }
@@ -142,6 +147,23 @@ mod tests {
                 assert!(dest.descriptor.can_write);
                 assert_ne!(cap.input.0, output.0);
             }
+        }
+    }
+
+    #[test]
+    fn only_targets_ffmpeg_writes_need_ffmpeg() {
+        let handler = AudioHandler;
+        for target in ["m4a", "aac", "M4A"] {
+            assert!(handler.needs_ffmpeg(target), "{target}");
+        }
+        for target in ["mp3", "flac", "wav", "aiff", "opus", "ogg", "unknown"] {
+            assert!(!handler.needs_ffmpeg(target), "{target}");
+        }
+        for module in formats::MODULES {
+            assert_eq!(
+                handler.needs_ffmpeg(module.descriptor.id),
+                module.via_ffmpeg()
+            );
         }
     }
 

@@ -32,6 +32,8 @@ export interface FormatDescriptorDto {
   can_write: boolean;
   /** What can be set when this format is the target (empty when read only). */
   options?: OptionSpecDto[];
+  /** Writing this target runs FFmpeg (every video target, M4A and AAC audio). */
+  needs_ffmpeg?: boolean;
 }
 
 export interface ConversionRouteDto {

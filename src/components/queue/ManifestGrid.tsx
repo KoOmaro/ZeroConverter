@@ -9,6 +9,7 @@ interface ManifestGridProps {
   onSelect: (id: string) => void;
   onRemove: (id: string) => void;
   onAddFiles: () => void;
+  removeDisabled?: boolean;
 }
 
 // Custom List container for VirtuosoGrid — provides the CSS Grid layout
@@ -42,6 +43,7 @@ export const ManifestGrid: React.FC<ManifestGridProps> = ({
   onSelect,
   onRemove,
   onAddFiles: _onAddFiles,
+  removeDisabled = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [measuredHeight, setMeasuredHeight] = useState(0);
@@ -82,6 +84,7 @@ export const ManifestGrid: React.FC<ManifestGridProps> = ({
                 isSelected={selectedId === file.id}
                 onSelect={onSelect}
                 onRemove={onRemove}
+                removeDisabled={removeDisabled}
               />
             )}
           />

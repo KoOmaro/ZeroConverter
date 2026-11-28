@@ -27,7 +27,9 @@ pub fn encode(
     options: &AudioOptions,
 ) -> Result<ConversionResult, AppError> {
     let spec = shape::inspect_with(input, options)?;
-    let bits = pcm::lossless_bits(input);
+    let depth = pcm::lossless_depth(input);
+    let bits = depth.bits;
+    let mut clipped = 0u64;
     let wav_spec = WavSpec {
         channels: spec.channels as u16,
         sample_rate: spec.sample_rate,
@@ -43,6 +45,7 @@ pub fn encode(
                     "Source audio specification changed".into(),
                 ));
             }
+            clipped += pcm::count_clipped(samples);
             for &sample in samples {
                 writer
                     .write_sample(pcm::to_int(sample, bits))
@@ -54,6 +57,11 @@ pub fn encode(
     })?;
     Ok(success_result(
         output,
-        &format!("Successfully converted to WAV ({bits}-bit)"),
+        &pcm::lossless_message(
+            "WAV",
+            format!("Successfully converted to WAV ({bits}-bit)"),
+            depth,
+            clipped,
+        ),
     ))
 }

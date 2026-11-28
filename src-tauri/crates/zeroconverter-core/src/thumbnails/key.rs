@@ -25,7 +25,8 @@ impl ThumbnailEngine {
 
 /// Current cache version. Bump when algorithm, engine selection logic,
 /// or output format changes in a way that invalidates prior thumbnails.
-const CACHE_VERSION: &str = "v2";
+/// v3: previews are decoded by content with EXIF orientation applied.
+const CACHE_VERSION: &str = "v3";
 
 /// Current pixel policy version. Bump when the pixel threshold
 /// for engine routing changes.
@@ -34,6 +35,51 @@ const PIXEL_POLICY: &str = "100mp-v1";
 /// Cache directory name derived from the current version.
 pub fn cache_dir_version() -> &'static str {
     CACHE_VERSION
+}
+
+/// Removes the folders of earlier cache versions (`v1`, `v2`, ...) under
+/// `thumbnails_dir`, best effort: nothing reads them any more and nothing
+/// else would ever delete them. Other names, files and links are left alone.
+pub fn remove_previous_versions(thumbnails_dir: &Path) {
+    let Some(current) = version_number(CACHE_VERSION) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(thumbnails_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let older = entry
+            .file_name()
+            .to_str()
+            .and_then(version_number)
+            .is_some_and(|n| n < current);
+        // `file_type` does not follow links: a link named `v1` stays.
+        if older && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// `remove_previous_versions`, at most once per process. Meant to be called
+/// where the cache creates its version folder.
+pub fn remove_previous_versions_once(thumbnails_dir: &Path) {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    let dir = thumbnails_dir.to_path_buf();
+    once_in_background(&DONE, move || remove_previous_versions(&dir));
+}
+
+/// Runs `work` the first time `once` is reached, on tokio's blocking pool
+/// and without waiting for it: removing a large old cache must not stall
+/// the async worker serving a preview. Outside a runtime it runs here.
+fn once_in_background(once: &'static std::sync::Once, work: impl FnOnce() + Send + 'static) {
+    once.call_once(|| match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn_blocking(work)),
+        Err(_) => work(),
+    });
+}
+
+fn version_number(name: &str) -> Option<u32> {
+    name.strip_prefix('v')?.parse().ok()
 }
 
 pub fn generate_cache_key(
@@ -87,6 +133,36 @@ mod tests {
     use super::*;
     use tempfile::NamedTempFile;
 
+    /// The one-time removal of old cache folders (possibly a large tree)
+    /// must not hold up the async worker that serves the first preview.
+    #[tokio::test(flavor = "current_thread")]
+    async fn old_versions_are_removed_without_holding_up_the_caller() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (finished, done) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        once_in_background(&ONCE, move || {
+            // A slow removal: it waits until the caller has moved on.
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(3));
+            let _ = finished.send(());
+        });
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the caller waited for the removal"
+        );
+        release.send(()).unwrap();
+        done.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the removal ran");
+        // Once only.
+        let (again, never) = std::sync::mpsc::channel::<()>();
+        once_in_background(&ONCE, move || {
+            let _ = again.send(());
+        });
+        assert!(never
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err());
+    }
+
     fn create_temp_file() -> NamedTempFile {
         NamedTempFile::new().unwrap()
     }
@@ -108,6 +184,26 @@ mod tests {
         let key_a = generate_cache_key(f.path(), 200, ThumbnailEngine::RustImage, None).unwrap();
         let key_b = generate_cache_key(f.path(), 256, ThumbnailEngine::RustImage, None).unwrap();
         assert_ne!(key_a, key_b);
+    }
+
+    #[test]
+    fn previous_versions_are_removed_and_the_rest_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let thumbnails = dir.path().join("thumbnails");
+        for name in ["v1", "v2", CACHE_VERSION, "v10", "vx", "other"] {
+            std::fs::create_dir_all(thumbnails.join(name)).unwrap();
+        }
+        std::fs::write(thumbnails.join("v2").join("a_256.png"), b"x").unwrap();
+        std::fs::write(thumbnails.join("v0"), b"a file, not a folder").unwrap();
+        remove_previous_versions(&thumbnails);
+        let mut left: Vec<String> = std::fs::read_dir(&thumbnails)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["other", "v0", "v10", CACHE_VERSION, "vx"]);
+        // A missing folder is not an error.
+        remove_previous_versions(&dir.path().join("missing"));
     }
 
     #[test]

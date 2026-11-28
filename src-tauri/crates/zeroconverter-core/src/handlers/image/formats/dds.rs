@@ -1,5 +1,6 @@
-// DDS 2D texture module. Reject arrays/cubemaps/mipchains rather than
-// silently exporting only their first surface.
+// DDS 2D texture module. Reject arrays, cube maps and volumes rather than
+// silently exporting only their first surface. A mip chain is accepted:
+// converting reads level 0 and ignores the smaller levels.
 use super::ImageFormatModule;
 use crate::app_error::AppError;
 use crate::conversion::types::FormatDescriptor;

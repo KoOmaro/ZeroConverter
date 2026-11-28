@@ -97,14 +97,24 @@ fn safe_defaults() -> Settings {
 /// Changes and writes the settings. The error says why the change will not
 /// survive a restart, for the caller to show.
 pub fn save(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
-    let mut s = load(app);
-    change(&mut s);
     let p = path(app).ok_or("The settings folder could not be found.")?;
+    save_at(&p, change)
+}
+
+/// Load, change and write the file at `p`, one writer at a time: two saves
+/// at once (a tray click, a window command, the update check) each keep the
+/// other's change. Today every caller runs on the main thread; the lock
+/// keeps that from mattering.
+fn save_at(p: &std::path::Path, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = SAVE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = from_read(std::fs::read(p));
+    change(&mut s);
     let write = || -> std::io::Result<()> {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        zero_fs::save_json_atomic(&p, &s, zero_fs::SyncPolicy::Authoritative)
+        zero_fs::save_json_atomic(p, &s, zero_fs::SyncPolicy::Authoritative)
     };
     write().map_err(|e| format!("The setting could not be saved: {e}"))
 }
@@ -144,6 +154,32 @@ mod tests {
     fn saved_choice_is_kept() {
         assert!(!parse(Some(br#"{"rename_convert": false}"#)).rename_convert);
         assert!(parse(Some(br#"{"notify": false}"#)).rename_convert);
+    }
+
+    /// Two writers at once (a tray click while the window saves): each
+    /// keeps the other's change. A loads first and writes last; without one
+    /// lock across load, change and write, B's change is lost every time.
+    #[test]
+    fn concurrent_saves_keep_both_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("app-settings.json");
+        let (loaded, go) = std::sync::mpsc::channel::<()>();
+        let a = {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                save_at(&file, |s| {
+                    loaded.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    s.notify = false;
+                })
+            })
+        };
+        go.recv().unwrap();
+        save_at(&file, |s| s.auto_update = false).unwrap();
+        a.join().unwrap().unwrap();
+        let saved = from_read(std::fs::read(&file));
+        assert!(!saved.notify, "A's change is kept");
+        assert!(!saved.auto_update, "B's change is kept");
     }
 
     #[test]

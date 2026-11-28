@@ -61,6 +61,13 @@ pub trait ConverterHandler: Send + Sync {
         Vec::new()
     }
 
+    /// Whether writing `target` runs FFmpeg (which the app downloads on
+    /// first use). The one answer the capabilities (app and command line),
+    /// the queue's consent card and its admission all read.
+    fn needs_ffmpeg(&self, _target: &str) -> bool {
+        false
+    }
+
     fn validate(&self, request: &ConversionRequest) -> Result<(), AppError>;
     fn execute(&self, request: &ConversionRequest) -> Result<ConversionResult, AppError>;
 

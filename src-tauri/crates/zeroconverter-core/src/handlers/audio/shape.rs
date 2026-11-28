@@ -55,6 +55,70 @@ impl AudioOptions {
         }
         Ok(options)
     }
+
+    /// [`AudioOptions::parse`], then each key `target` declares is checked
+    /// against that format's own spec: AAC takes only its sample rates.
+    /// The bounds come from the one declaration the panel and the command
+    /// line show, so what is offered and what is accepted cannot drift.
+    pub fn parse_for(target: &str, value: &serde_json::Value) -> Result<Self, AppError> {
+        let options = Self::parse(value)?;
+        let Some(module) = super::formats::find(target) else {
+            return Ok(options);
+        };
+        for spec in module.options {
+            if let Some(given) = value.get(spec.key).filter(|v| !v.is_null()) {
+                check_declared(module.descriptor.id, spec, given)?;
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// A value against the spec it was declared with (whole numbers only: every
+/// audio option is one).
+fn check_declared(
+    target: &str,
+    spec: &OptionSpec,
+    given: &serde_json::Value,
+) -> Result<(), AppError> {
+    let unit = match spec.unit {
+        Some("hz") => " Hz",
+        Some("kbps") => " kbps",
+        _ => "",
+    };
+    let label = match spec.key {
+        "sample_rate" => "Sample rate",
+        "bitrate_kbps" => "Bitrate",
+        "channels" => "Channels",
+        other => other,
+    };
+    let format = target.to_uppercase();
+    match spec.control {
+        Control::Number { min, max, .. } | Control::Slider { min, max } => {
+            if !given.as_i64().is_some_and(|v| (min..=max).contains(&v)) {
+                return Err(AppError::Validate(format!(
+                    "{label} {given}{unit} is outside what {format} takes ({min} to {max}{unit})"
+                )));
+            }
+        }
+        Control::Choice { values } => {
+            if !values.iter().any(|v| v.to_json() == *given) {
+                let listed: Vec<String> = values
+                    .iter()
+                    .filter_map(|v| match v {
+                        OptionValue::Int(i) => Some(i.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                return Err(AppError::Validate(format!(
+                    "{format} cannot be written with {label} {given}{unit}. Choose one of {}{unit}, or leave it unset to keep the source's",
+                    listed.join(", ")
+                )));
+            }
+        }
+        Control::Toggle => {}
+    }
+    Ok(())
 }
 
 // ── What the panel offers ───────────────────────────────────────────────────
@@ -89,6 +153,35 @@ pub static CHANNELS: OptionSpec = OptionSpec {
     note: Some("1 makes the output mono; otherwise the source's channels are kept"),
 };
 
+/// AAC (M4A and AAC files, written by FFmpeg) takes only these sample
+/// rates, the MPEG-4 ones from 8 kHz up; FFmpeg refuses any other.
+pub static AAC_SAMPLE_RATE: OptionSpec = OptionSpec {
+    key: "sample_rate",
+    control: Control::Choice {
+        values: &[
+            OptionValue::Unset,
+            OptionValue::Int(8_000),
+            OptionValue::Int(11_025),
+            OptionValue::Int(12_000),
+            OptionValue::Int(16_000),
+            OptionValue::Int(22_050),
+            OptionValue::Int(24_000),
+            OptionValue::Int(32_000),
+            OptionValue::Int(44_100),
+            OptionValue::Int(48_000),
+            OptionValue::Int(64_000),
+            OptionValue::Int(88_200),
+            OptionValue::Int(96_000),
+        ],
+    },
+    default: OptionValue::Unset,
+    unit: Some("hz"),
+    scope: Scope::Family,
+    quick: false,
+    show_when: None,
+    note: Some("unset keeps the source's sample rate"),
+};
+
 /// The bitrates the panel lists; `parse` accepts any value in range.
 const fn bitrate(presets: &'static [i64], default: OptionValue) -> OptionSpec {
     OptionSpec {
@@ -107,9 +200,18 @@ const fn bitrate(presets: &'static [i64], default: OptionValue) -> OptionSpec {
     }
 }
 
-pub static MP3_BITRATE: OptionSpec = bitrate(&[128, 192, 256, 320], OptionValue::Int(320));
-/// Unset: 64 kbps for mono, 128 for stereo.
-pub static OPUS_BITRATE: OptionSpec = bitrate(&[64, 96, 128, 192], OptionValue::Unset);
+/// The request accepts up to 512 (the `job/v0` contract); LAME writes the
+/// nearest standard rate at or below, at most 320, and says which.
+pub static MP3_BITRATE: OptionSpec = OptionSpec {
+    note: Some("MP3 is written at the nearest standard rate at or below the one asked for, at most 320 kbps; the result names the rate"),
+    ..bitrate(&[128, 192, 256, 320], OptionValue::Int(320))
+};
+/// Unset: 64 kbps for mono, 128 for stereo. Up to 512 is accepted; the
+/// encoder writes at most 256 and the result names the rate.
+pub static OPUS_BITRATE: OptionSpec = OptionSpec {
+    note: Some("Opus is written at most at 256 kbps; the result names the rate"),
+    ..bitrate(&[64, 96, 128, 192], OptionValue::Unset)
+};
 /// M4A and AAC, written by FFmpeg. Unset: AAC audio is copied as it is,
 /// anything else is encoded at 192 kbps (`video::plan::plan_audio_direct`).
 pub static AAC_BITRATE: OptionSpec = bitrate(&[128, 192, 256, 320], OptionValue::Unset);

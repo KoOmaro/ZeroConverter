@@ -15,6 +15,8 @@ pub struct AudioMetadata {
     /// Bits per sample of uncompressed or lossless sources; 0 when the
     /// codec has no fixed depth (MP3, AAC, Vorbis, Opus).
     pub bits_per_sample: u32,
+    /// Floating-point PCM (32- or 64-bit float WAV/AIFF).
+    pub float: bool,
 }
 
 /// Probes audio metadata with a "cheap-first" discipline.
@@ -35,6 +37,7 @@ pub fn probe_audio(path: &Path) -> Result<AudioMetadata, AppError> {
             channels: spec.channels as u32,
             bitrate_kbps: 0,
             bits_per_sample: 0,
+            float: false,
         });
     }
 
@@ -95,6 +98,19 @@ pub fn probe_audio(path: &Path) -> Result<AudioMetadata, AppError> {
         channels,
         bitrate_kbps: bitrate,
         bits_per_sample: params.bits_per_sample.unwrap_or(0),
+        float: {
+            use symphonia::core::codecs::{
+                CODEC_TYPE_PCM_F32BE, CODEC_TYPE_PCM_F32LE, CODEC_TYPE_PCM_F64BE,
+                CODEC_TYPE_PCM_F64LE,
+            };
+            [
+                CODEC_TYPE_PCM_F32LE,
+                CODEC_TYPE_PCM_F32BE,
+                CODEC_TYPE_PCM_F64LE,
+                CODEC_TYPE_PCM_F64BE,
+            ]
+            .contains(&params.codec)
+        },
     })
 }
 

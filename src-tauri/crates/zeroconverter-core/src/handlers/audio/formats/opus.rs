@@ -108,10 +108,15 @@ pub fn encode(
     options: &AudioOptions,
 ) -> Result<ConversionResult, AppError> {
     let mut options = *options;
-    // Opus only runs at these rates; anything else (44.1 kHz music) goes to 48 kHz.
+    // Opus declares no sample rate (`MODULE.options`), so one in the request
+    // is ignored. Opus only runs at these rates; a source at any other rate
+    // (44.1 kHz music) goes to 48 kHz.
     let source = pcm::inspect(input)?;
-    let rate = options.sample_rate.unwrap_or(source.sample_rate);
-    if !matches!(rate, 8_000 | 12_000 | 16_000 | 24_000 | 48_000) {
+    options.sample_rate = None;
+    if !matches!(
+        source.sample_rate,
+        8_000 | 12_000 | 16_000 | 24_000 | 48_000
+    ) {
         options.sample_rate = Some(48_000);
     }
     let spec = shape::output_spec(source, &options);
@@ -130,11 +135,7 @@ pub fn encode(
     execute::write_atomically(output, &options, |temporary| {
         let mut encoder =
             OpusEncoder::new(rate as i32, channels, Application::Audio).map_err(codec_error)?;
-        encoder.bitrate_bps = match options.bitrate_kbps {
-            Some(kbps) => (kbps.clamp(16, 256) * 1000) as i32,
-            None if channels == 1 => 64_000,
-            None => 128_000,
-        };
+        encoder.bitrate_bps = opus_bitrate_bps(options.bitrate_kbps, channels);
         let head = OpusHead::for_encoder(&encoder, spec.sample_rate);
         let ticks = 48_000 / rate;
         let pre_skip = u64::from(head.pre_skip);
@@ -239,9 +240,26 @@ pub fn encode(
     })?;
     Ok(execute::success_result(
         output,
-        "Successfully converted to Ogg/Opus",
+        &format!(
+            "Successfully converted to Ogg/Opus ({} kbps)",
+            opus_bitrate_bps(options.bitrate_kbps, channels) / 1000
+        ),
     ))
 }
+
+/// The bitrate the encoder is given: the one asked for, at most 256 kbps
+/// (the most this encoder writes); unset is 64 kbps for mono and 128 for
+/// stereo. The result message names this rate, so a request above 256 says
+/// what was written.
+fn opus_bitrate_bps(kbps: Option<u32>, channels: usize) -> i32 {
+    match kbps {
+        Some(kbps) => (kbps.clamp(16, OPUS_MAX_KBPS) * 1000) as i32,
+        None if channels == 1 => 64_000,
+        None => 128_000,
+    }
+}
+
+const OPUS_MAX_KBPS: u32 = 256;
 
 #[cfg(test)]
 mod tests {
@@ -275,6 +293,33 @@ mod tests {
             .expect("dir")
             .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().starts_with("zero_tmp_")));
+    }
+
+    #[test]
+    fn offered_bitrates_are_applied_and_named_in_the_message() {
+        use crate::conversion::options::OptionValue;
+        for value in shape::OPUS_BITRATE.offered_values() {
+            if let OptionValue::Int(kbps) = value {
+                let applied = opus_bitrate_bps(Some(kbps as u32), 2);
+                assert_eq!(i64::from(applied), kbps.min(256) * 1000, "{kbps} kbps");
+            }
+        }
+        assert_eq!(opus_bitrate_bps(None, 1), 64_000);
+        assert_eq!(opus_bitrate_bps(None, 2), 128_000);
+        let wav = create_test_wav(2, 48_000, 100);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let run = |kbps: Option<u32>| {
+            let options = AudioOptions {
+                bitrate_kbps: kbps,
+                ..Default::default()
+            };
+            let out = dir.path().join(format!("{kbps:?}.opus"));
+            encode(wav.path(), &out, &options).expect("encode").message
+        };
+        assert!(run(None).contains("(128 kbps)"));
+        assert!(run(Some(96)).contains("(96 kbps)"));
+        // Above what Opus writes: the message says what was written.
+        assert!(run(Some(512)).contains("(256 kbps)"));
     }
 
     #[test]

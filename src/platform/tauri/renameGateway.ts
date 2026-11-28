@@ -5,6 +5,8 @@ export interface WatchedFolder {
   path: string;
   /** One of the user's own folders: always watched, cannot be removed. */
   builtin: boolean;
+  /** False while the folder cannot be watched (missing, disconnected, unreachable); the backend retries. */
+  watching?: boolean;
 }
 
 export interface RenameConvertStatus {
@@ -26,6 +28,8 @@ export interface QuickJobInfo {
   large_bytes: number | null;
   /** What the engine lets the user set for this target. */
   options: OptionSpecDto[];
+  /** The `@N` typed in the new name (longest side in pixels), if any. */
+  max_size?: number | null;
 }
 
 /** Format options keyed as the engine declares them; each family checks its own. */

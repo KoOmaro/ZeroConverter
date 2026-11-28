@@ -58,7 +58,10 @@ pub(crate) const READY_MARKER: &str = "verified.sha256";
 fn managed() -> Option<Ffmpeg> {
     let dir = managed_dir()?;
     let marker = std::fs::read_to_string(dir.join(READY_MARKER)).ok()?;
-    if marker.trim() != PIN.sha256 {
+    // The marker holds the SHA-256 the archive was verified against: the pin's,
+    // or the one published for the fallback build when the pin had gone away.
+    let marker = marker.trim();
+    if marker.len() != 64 || !marker.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let found = Ffmpeg {
@@ -317,19 +320,35 @@ type EncoderCache = Mutex<HashMap<PathBuf, Arc<Vec<String>>>>;
 fn encoder_names(ff: &Ffmpeg) -> Arc<Vec<String>> {
     static CACHE: OnceLock<EncoderCache> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(hit) = cache.lock().unwrap().get(&ff.ffmpeg) {
+    remember(cache, &ff.ffmpeg, || {
+        let mut cmd = command(&ff.ffmpeg);
+        cmd.args(["-hide_banner", "-encoders"]);
+        let out = output_limited(cmd, TOOL_TIMEOUT, 1024 * 1024).ok()?;
+        out.status
+            .success()
+            .then(|| parse_encoder_list(&String::from_utf8_lossy(&out.stdout)))
+    })
+}
+
+/// The cached encoder list for `key`, or `fetch`'s answer. Only a real
+/// list is kept: a run that failed, timed out (a fresh download being
+/// scanned) or listed nothing is asked again next time, instead of saying
+/// "no usable encoder" until the app restarts.
+fn remember(
+    cache: &EncoderCache,
+    key: &Path,
+    fetch: impl FnOnce() -> Option<Vec<String>>,
+) -> Arc<Vec<String>> {
+    if let Some(hit) = cache.lock().unwrap().get(key) {
         return Arc::clone(hit);
     }
-    let mut cmd = command(&ff.ffmpeg);
-    cmd.args(["-hide_banner", "-encoders"]);
-    let names: Vec<String> = output_limited(cmd, TOOL_TIMEOUT, 1024 * 1024)
-        .map(|o| parse_encoder_list(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
-    let names = Arc::new(names);
-    cache
-        .lock()
-        .unwrap()
-        .insert(ff.ffmpeg.clone(), Arc::clone(&names));
+    let names = Arc::new(fetch().unwrap_or_default());
+    if !names.is_empty() {
+        cache
+            .lock()
+            .unwrap()
+            .insert(key.to_path_buf(), Arc::clone(&names));
+    }
     names
 }
 
@@ -408,6 +427,19 @@ mod tests {
         let out = output_limited(cmd, Duration::from_secs(20), 1000).unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout.len(), 1000);
+    }
+
+    #[test]
+    fn a_failed_or_empty_encoder_list_is_not_remembered() {
+        let cache = EncoderCache::default();
+        let key = Path::new("/zc-test/ffmpeg");
+        assert!(remember(&cache, key, || None).is_empty());
+        assert!(remember(&cache, key, || Some(Vec::new())).is_empty());
+        let found = remember(&cache, key, || Some(vec!["aac".into()]));
+        assert_eq!(*found, ["aac"]);
+        // A real list is kept: no second run.
+        let again = remember(&cache, key, || panic!("must come from the cache"));
+        assert_eq!(*again, ["aac"]);
     }
 
     #[test]

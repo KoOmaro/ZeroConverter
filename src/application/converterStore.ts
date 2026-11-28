@@ -12,7 +12,7 @@
 //   The frontend sends user intent; the backend generates final output paths.
 // ==============================================================================
 import { useState, useCallback, useEffect, useRef, useMemo } from "react";
-import { optionSpecsFor, requestOptions, withValue, type OptionValues } from './outputOptions.mjs';
+import { draftKey, liveDrafts, optionSpecsFor, requestOptions, withValue, type DraftError, type OptionValues } from './outputOptions.mjs';
 import i18n from "../i18n";
 import { confirmAction, pickInputFiles, pickOutputDirectory } from "../platform/tauri/dialogGateway";
 import { toAssetUrl } from "../platform/tauri/assetGateway";
@@ -21,6 +21,10 @@ import { JobStatusDto, QueueSummaryDto, BatchItemRequest, JobEventDto, OptionSpe
 import { useAppCapabilities } from "./capabilitiesStore";
 import { SettingsManager } from "./settingsStore";
 import { availableOutputFormats, findFormatByExtension, pickSupportedFormat } from "./formatCatalog.mjs";
+import { applyMetadata, markProbeFailed } from "./intake.mjs";
+import { createLatestOnly } from "./latestOnly.mjs";
+import { forgetThumbnails } from "./thumbnailService";
+import { createSubmitGuard, ffmpegNeed, submittedIds, submittedRemainder } from "./submission.mjs";
 
 export interface AppStatus {
   engine: string;
@@ -87,6 +91,8 @@ export function useBatchConverter() {
   // Format options (quality, resize, bitrate, ...): whatever the engine
   // declares for the chosen target, remembered per scope.
   const [optionValues, setOptionValues] = useState<OptionValues>({});
+  // Typed numbers that cannot be sent yet ("family:target:key"); not saved.
+  const [optionDrafts, setOptionDrafts] = useState<ReadonlyMap<string, DraftError>>(new Map());
 
   // Per-family targets (for mixed batches)
   const [familyFormats, setFamilyFormats] = useState<Record<string, string>>({});
@@ -97,8 +103,12 @@ export function useBatchConverter() {
   const [queueSummary, setQueueSummary] = useState<QueueSummaryDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitGuardRef = useRef(createSubmitGuard());
   // First video job: the FFmpeg consent card, then its download progress.
   const [videoEngine, setVideoEngine] = useState<VideoEngineState | null>(null);
+  // The audio format that needs FFmpeg when no video file does (the card then
+  // names it instead of saying "video"); null for a video batch.
+  const [videoEngineFormat, setVideoEngineFormat] = useState<string | null>(null);
   const engineAnswerRef = useRef<((agreed: boolean) => void) | null>(null);
   const answerVideoEngine = useCallback((agreed: boolean) => {
     engineAnswerRef.current?.(agreed);
@@ -111,20 +121,28 @@ export function useBatchConverter() {
 
   // 🔴 Preflight State
   const [preflightResult, setPreflightResult] = useState<PreflightResultDto | null>(null);
-  const preflightTokenRef = useRef(0);
+  // Only the answer for the current file and target is shown: every run of the
+  // effect (including the ones that need no preflight) makes older answers stale.
+  const preflightLatestRef = useRef(createLatestOnly());
 
   const streamCleanupRef = useRef<(() => void) | null>(null);
   const reconcileIntervalRef = useRef<number | null>(null);
 
+  // Several syncs can overlap (submit, cancel, the 15 s poll); only the newest
+  // snapshot is applied, so an older one cannot put finished jobs back to Running.
+  const syncLatestRef = useRef(createLatestOnly());
   const syncQueue = useCallback(async () => {
+    const token = syncLatestRef.current.begin();
     try {
       const [jobsList, summary] = await Promise.all([
         converterClient.listJobs(),
         converterClient.getQueueStatus()
       ]);
+      if (!syncLatestRef.current.isCurrent(token)) return;
       setJobs(jobsList);
       setQueueSummary(summary);
     } catch (e: any) {
+      if (!syncLatestRef.current.isCurrent(token)) return;
       setError(i18n.t("error.sync", { detail: String(e) }));
     }
   }, []);
@@ -165,6 +183,8 @@ export function useBatchConverter() {
 
   // 🔴 Preflight Effect
   useEffect(() => {
+    const latest = preflightLatestRef.current;
+    const token = latest.begin();
     // Use explicitly selected file, or fall back to the first Ready image file.
     // This ensures the warning appears even when no file is clicked in the queue,
     // which is the common flow: drop files → pick format → convert.
@@ -191,12 +211,10 @@ export function useBatchConverter() {
       overwrite,
     };
 
-    const token = ++preflightTokenRef.current;
-
     const timeout = setTimeout(() => {
       converterClient.preflightConversion({ token, conversion: req })
         .then(res => {
-          if (preflightTokenRef.current === res.token) {
+          if (latest.isCurrent(token) && res.token === token) {
             setPreflightResult(res);
           }
         })
@@ -206,7 +224,10 @@ export function useBatchConverter() {
         });
     }, 300);
 
-    return () => clearTimeout(timeout);
+    return () => {
+      clearTimeout(timeout);
+      latest.cancel();
+    };
   }, [pendingFiles, selectedPendingId, format, familyFormats, isMixedBatch, overwrite, outputDirectory, optionValues, capabilities]);
 
   const handleJobEvent = useCallback((event: JobEventDto) => {
@@ -242,15 +263,20 @@ export function useBatchConverter() {
   // Sync Logic
   useEffect(() => {
     let mounted = true;
+    // Events first, then the snapshot: an event sent in between is not lost.
     const initialize = async () => {
-      await syncQueue();
-      if (!mounted) return;
       try {
         const resetStream = await converterClient.attachJobEvents(handleJobEvent);
+        if (!mounted) {
+          resetStream();
+          return;
+        }
         streamCleanupRef.current = resetStream;
       } catch (e) {
         console.error("Failed to attach job events:", e);
       }
+      if (!mounted) return;
+      await syncQueue();
     };
     initialize();
     reconcileIntervalRef.current = window.setInterval(syncQueue, 15000);
@@ -282,37 +308,10 @@ export function useBatchConverter() {
       try {
         const metadataResults = await converterClient.getFilesMetadata(pathsToProbe);
 
-        setPendingFiles(prev => prev.map(file => {
-          const normalize = (p: string) => p.replace(/\\/g, '/');
-          const meta = metadataResults.find(m => normalize(m.path) === normalize(file.path));
-
-          if (meta) {
-            return {
-              ...file,
-              sizeBytes: meta.size_bytes,
-              kind: meta.kind as any,
-              probeStatus: meta.probe_status as any,
-              durationSeconds: meta.duration_seconds,
-              status: meta.kind === 'unknown' ? 'Unsupported' : 'Ready',
-              thumbnailSrc: meta.kind === 'image' ? toAssetUrl(file.path) : undefined,
-              sampleRate: meta.sample_rate,
-              channels: meta.channels,
-            };
-          }
-
-          if (pathsToProbe.includes(file.path)) {
-            return { ...file, status: 'Error' };
-          }
-
-          return file;
-        }));
+        setPendingFiles(prev => applyMetadata(prev, metadataResults, pathsToProbe, toAssetUrl));
       } catch (e) {
         console.error("Reactive enrichment failed:", e);
-        setPendingFiles(prev => prev.map(file => {
-          const normalize = (p: string) => p.replace(/\\/g, '/');
-          const isTarget = pathsToProbe.some(p => normalize(p) === normalize(file.path));
-          return isTarget && file.status === 'Idle' ? { ...file, status: 'Error' } : file;
-        }));
+        setPendingFiles(prev => markProbeFailed(prev, pathsToProbe));
       } finally {
         pathsToProbe.forEach(p => inFlightProbes.current.delete(p));
       }
@@ -327,6 +326,8 @@ export function useBatchConverter() {
       const filtered = paths.filter(p => !existing.has(p));
 
       if (filtered.length === 0) return prev;
+      // A file added again may have new content under the same name.
+      forgetThumbnails(filtered);
 
       const skeletons: PendingFile[] = filtered.map(path => {
         const name = path.split(/[\\/]/).pop() || "unknown";
@@ -469,17 +470,29 @@ export function useBatchConverter() {
     });
   }, [capabilities, isSettingsLoaded, availableFormats, familyFormatOptions, format]);
 
+  // Typed numbers that cannot be sent block Convert while their option is in
+  // the panel, folded rail or not; one that leaves the panel is forgotten.
+  const liveOptionDrafts = useMemo(
+    () => liveDrafts(optionDrafts, optionSections, optionValues),
+    [optionDrafts, optionSections, optionValues],
+  );
+  useEffect(() => {
+    setOptionDrafts(prev => liveDrafts(prev, optionSections, optionValues));
+  }, [optionSections, optionValues]);
+
   const canSubmit = useMemo(() => {
+    if (liveOptionDrafts.size > 0) return false;
     const ready = pendingFiles.filter(f => f.status === "Ready" && f.kind !== "unknown");
     return ready.length > 0 && ready.every(file => {
       const selected = isMixedBatch ? familyFormats[file.kind] : format;
       return availableOutputFormats(capabilities, file.kind, [file.extension]).includes(selected);
     });
-  }, [pendingFiles, isMixedBatch, familyFormats, format, capabilities]);
+  }, [pendingFiles, isMixedBatch, familyFormats, format, capabilities, liveOptionDrafts]);
 
   /** Why Convert is unavailable, or what will be skipped, in plain words. */
   const submitHint = useMemo(() => {
     if (pendingFiles.length === 0) return null;
+    if (liveOptionDrafts.size > 0) return i18n.t("hint.fixOption");
     const ready = pendingFiles.filter(f => f.status === "Ready" && f.kind !== "unknown");
     const skipped = pendingFiles.length - ready.length;
     const blocked = ready.find(file => {
@@ -495,31 +508,37 @@ export function useBatchConverter() {
     if (ready.length === 0) return i18n.t("hint.nothingReadable");
     if (skipped > 0) return i18n.t("hint.skipped", { count: skipped });
     return null;
-  }, [pendingFiles, isMixedBatch, familyFormats, format, capabilities]);
+  }, [pendingFiles, isMixedBatch, familyFormats, format, capabilities, liveOptionDrafts]);
 
   const submitBatch = useCallback(async () => {
     const validFiles = pendingFiles.filter(f => f.status === 'Ready' && f.kind !== 'unknown');
     if (validFiles.length === 0 || !canSubmit) return;
-
-    // Files over 100 MB convert only after a yes (the backend checks too).
-    const large = validFiles.filter(f => f.sizeBytes > LARGE_INPUT_BYTES);
-    if (large.length > 0) {
-      const what = large.length === 1
-        ? i18n.t("dialog.largeOne", { name: large[0].name, size: formatSize(large[0].sizeBytes) })
-        : i18n.t("dialog.largeMany", { count: large.length, size: formatSize(large.reduce((n, f) => n + f.sizeBytes, 0)) });
-      const ok = await confirmAction(
-        i18n.t("dialog.largeWarning", { what }),
-        i18n.t("dialog.largeTitle"),
-        i18n.t("rail.convert"),
-        i18n.t("common.cancel"),
-      );
-      if (!ok) return;
-    }
-
+    // One submission at a time: taken before the first await, so a second click
+    // while the first waits (large-file question, FFmpeg card, IPC) does nothing.
+    if (!submitGuardRef.current.enter()) return;
     setIsSubmitting(true);
-    setError(null);
+    // On success the converted files and the unreadable ones leave; files
+    // still being read, or added while it waits, stay for the next Convert.
+    const submitted = submittedIds(pendingFiles, validFiles);
 
     try {
+      // Files over 100 MB convert only after a yes (the backend checks too).
+      const large = validFiles.filter(f => f.sizeBytes > LARGE_INPUT_BYTES);
+      if (large.length > 0) {
+        const what = large.length === 1
+          ? i18n.t("dialog.largeOne", { name: large[0].name, size: formatSize(large[0].sizeBytes) })
+          : i18n.t("dialog.largeMany", { count: large.length, size: formatSize(large.reduce((n, f) => n + f.sizeBytes, 0)) });
+        const ok = await confirmAction(
+          i18n.t("dialog.largeWarning", { what }),
+          i18n.t("dialog.largeTitle"),
+          i18n.t("rail.convert"),
+          i18n.t("common.cancel"),
+        );
+        if (!ok) return;
+      }
+
+      setError(null);
+
       const conversions: BatchItemRequest[] = validFiles.map(file => {
         // Per-family format resolution: in mixed batches, each family uses its own target
         const fileFormat = isMixedBatch
@@ -543,12 +562,17 @@ export function useBatchConverter() {
         };
       });
 
-      if (validFiles.some(f => f.kind === 'video')) {
-        // First video job: ask once, download FFmpeg, then carry on.
+      // Every video target and some audio ones (M4A, AAC) run FFmpeg, as the
+      // engine says per format: ask once, download it, then carry on.
+      const need = ffmpegNeed(capabilities, validFiles.map((file, i) => ({ family: file.kind, target: conversions[i].output_format })));
+      if (need) {
+        setVideoEngineFormat(need.video ? null : need.format);
         await converterClient.ensureVideoEngine((state) => {
           setVideoEngine(state);
           if (state.stage === "ask") {
             return new Promise<boolean>((resolve) => {
+              // One question at a time: an earlier one still open counts as "Not now".
+              engineAnswerRef.current?.(false);
               engineAnswerRef.current = resolve;
             });
           }
@@ -557,7 +581,8 @@ export function useBatchConverter() {
       }
 
       await converterClient.submitBatch(conversions);
-      clearAll();
+      setPendingFiles(prev => submittedRemainder(prev, submitted));
+      setSelectedPendingId(prev => (prev !== null && submitted.has(prev) ? null : prev));
       await syncQueue();
     } catch (e: any) {
       // "Not now" or Cancel keeps the files queued; nothing to report.
@@ -566,8 +591,9 @@ export function useBatchConverter() {
       setVideoEngine(null);
       engineAnswerRef.current = null;
       setIsSubmitting(false);
+      submitGuardRef.current.leave();
     }
-  }, [pendingFiles, format, familyFormats, isMixedBatch, overwrite, outputDirectory, optionValues, syncQueue, clearAll, canSubmit, capabilities]);
+  }, [pendingFiles, format, familyFormats, isMixedBatch, overwrite, outputDirectory, optionValues, syncQueue, canSubmit, capabilities]);
 
   const cancelJob = useCallback(async (jobId: string) => {
     try {
@@ -603,6 +629,18 @@ export function useBatchConverter() {
     setOptionValues(prev => withValue(prev, spec, family, target, value));
   }, []);
 
+  /** A typed option for `family` → `target` cannot be sent yet (or can again). */
+  const setOptionDraftError = useCallback((family: string, target: string, spec: OptionSpecDto, draft: DraftError | null) => {
+    const key = draftKey(family, target, spec);
+    setOptionDrafts(prev => {
+      if (!draft && !prev.has(key)) return prev;
+      const next = new Map(prev);
+      if (draft) next.set(key, draft);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+
   /** The engine's own fix for a preflight warning, applied to the options. */
   const applySuggestion = useCallback((action: string, family: string, target: string) => {
     if (action !== "FIT_BOX_256") return;
@@ -629,6 +667,8 @@ export function useBatchConverter() {
     optionValues,
     optionSections,
     setOptionValue,
+    setOptionDraftError,
+    optionDrafts: liveOptionDrafts,
     applySuggestion,
     jobs,
     queueSummary,
@@ -636,6 +676,7 @@ export function useBatchConverter() {
     dismissError: () => setError(null),
     isSubmitting,
     videoEngine,
+    videoEngineFormat,
     answerVideoEngine,
     cancelVideoEngine,
     preflightResult,

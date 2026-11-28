@@ -216,6 +216,8 @@ function App() {
         optionSections={converter.optionSections}
         optionValues={converter.optionValues}
         setOptionValue={converter.setOptionValue}
+        setOptionDraftError={converter.setOptionDraftError}
+        optionDrafts={converter.optionDrafts}
         applySuggestion={converter.applySuggestion}
         overwrite={converter.overwrite}
         setOverwrite={converter.setOverwrite}
@@ -223,6 +225,7 @@ function App() {
         onToggleCollapsed={toggleRail}
         onSubmit={converter.submitBatch}
         canSubmit={converter.canSubmit}
+        isSubmitting={converter.isSubmitting}
         submitHint={converter.submitHint}
         version={status?.version || "0.0.0"}
         preflightResult={converter.preflightResult}
@@ -249,6 +252,7 @@ function App() {
         isDragging={isDragging}
         isSubmitting={converter.isSubmitting}
         videoEngine={converter.videoEngine}
+        videoEngineFormat={converter.videoEngineFormat}
         onAnswerVideoEngine={converter.answerVideoEngine}
         onCancelVideoEngine={converter.cancelVideoEngine}
         error={converter.error}

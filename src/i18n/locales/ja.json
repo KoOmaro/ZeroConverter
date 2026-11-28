@@ -101,7 +101,9 @@
     },
     "max_height": {
       "label": "解像度"
-    }
+    },
+    "invalidInteger": "整数を入力してください。",
+    "invalidRange": "{{min}} から {{max}} までの整数を入力してください。"
   },
   "picker": {
     "optionLabel": "出力形式 {{format}}",
@@ -115,7 +117,8 @@
     "pickFormat": "出力形式を選んでください。",
     "cannotConvert": "{{name}} は {{format}} に変換できません。別の形式を選ぶか、ファイルを削除してください。",
     "nothingReadable": "読み取れるファイルがありません。画像、テクスチャ、HDR、音声のいずれかを追加してください。",
-    "skipped_other": "{{count}} 個のファイルは読み取れないため、スキップされます。"
+    "skipped_other": "{{count}} 個のファイルは読み取れないため、スキップされます。",
+    "fixOption": "使用できない値のオプションがあります。修正すると変換できます。"
   },
   "queue": {
     "title": "キュー",
@@ -239,7 +242,9 @@
     "unpacking": "FFmpeg を展開中",
     "compareChecksum": "チェックサムを照合中",
     "progressOf": "{{done}} / {{total}}",
-    "filesOf": "{{done}} / {{total}} 個のファイル"
+    "filesOf": "{{done}} / {{total}} 個のファイル",
+    "formatNeedsTitle": "{{format}} には FFmpeg が必要です",
+    "formatNeedsBody": "ZeroConverter は FFmpeg で {{format}} を書き出します。FFmpeg は {{host}} から一度だけ（{{size}}）ダウンロードされ、固定のチェックサムで検証されて、アプリのデータフォルダーに保存されます。それ以外の機能は引き続きオフラインで使えます。"
   },
   "quick": {
     "gone": "この変換はすでに待機していません。",
@@ -247,7 +252,8 @@
     "longestSide": "長辺",
     "original": "元のまま",
     "cancel": "キャンセル",
-    "convert": "変換"
+    "convert": "変換",
+    "loading": "オプションを読み込んでいます…"
   },
   "settings": {
     "title": "設定",
@@ -319,7 +325,9 @@
     "updateCheck": "今すぐ確認",
     "updateDownloading": "ダウンロード中…",
     "updateRetry": "もう一度試す",
-    "updateInstall": "ダウンロードして再起動"
+    "updateInstall": "ダウンロードして再起動",
+    "notWatched": "現在は監視されていません",
+    "notWatchedTitle": "このフォルダーは現在監視できません。存在しないか、接続されていないドライブにあるか、ネットワーク上で到達できない可能性があります。戻るまでそこでの名前変更は変換されません。ZeroConverter は再試行を続けます。"
   },
   "sound": {
     "silver": "シルバー",
@@ -402,7 +410,37 @@
       "folderStopped": "名前を変えて変換がオフになったためそのままにしたもの：{{count}} 個。",
       "folderNoFfmpeg": "FFmpeg が必要なためそのままにしたもの：{{count}} 個。開いたウィンドウでダウンロードしてから、フォルダー名をもう一度変えてください。",
       "folderLarge": "100 MB を超えるためスキップしたもの：{{count}} 個。1 つずつ名前を変えてください。",
-      "folderTaken": "新しい名前のファイルがすでにあるためスキップしたもの：{{count}} 個。"
+      "folderTaken": "新しい名前のファイルがすでにあるためスキップしたもの：{{count}} 個。",
+      "queueFullTitle": "一度にファイルが多すぎます",
+      "queueFullBody": "変換せずに名前を元に戻したもの：{{count}} 個。少しずつ名前を変更し直してください。",
+      "burstDoneTitle": "さらに {{count}} 個のファイルを変換しました",
+      "burstDoneBody": "同時に名前を変更したファイルは新しい名前で用意できています。",
+      "folderOptionsTitle": "オプションウィンドウは単一のファイル専用です",
+      "folderOptionsBody": "{{name}} の名前は元に戻しました。何も変換していません。標準の設定で変換するには {{plain}} に名前を変更してください。"
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "この画像は {{width}}×{{height}} px です。ICO は最大 {{maxWidth}}×{{maxHeight}} px です。収まるように縮小するか、別の形式を選んでください。"
+  },
+  "failure": {
+    "advice": {
+      "Io": "ファイルまたはフォルダーの読み書きができませんでした。ファイルがまだあるか、フォルダーに書き込めるかを確認してください。",
+      "Format": "このファイルを認識できませんでした。破損しているか、アプリが読めない形式の可能性があります。",
+      "Decode": "変換を完了できませんでした。ファイルが破損している可能性があります。何も保存されていません。",
+      "Validation": "この変換は開始前に拒否されました。この形式のオプションを確認して、もう一度お試しください。",
+      "Internal": "アプリ内部で問題が発生しました。もう一度お試しください。繰り返し起きる場合は、下の詳細を添えて報告してください。"
+    },
+    "kind": {
+      "Io": "ファイルの読み書き",
+      "Format": "ファイルを認識できない",
+      "Decode": "変換",
+      "Validation": "オプションまたは変換経路が拒否された",
+      "Internal": "内部"
+    },
+    "stage": {
+      "Validate": "リクエストの確認",
+      "Plan": "準備",
+      "Execute": "変換"
     }
   }
 }

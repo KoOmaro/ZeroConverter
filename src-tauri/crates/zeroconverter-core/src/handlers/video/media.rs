@@ -32,6 +32,9 @@ pub struct Stream {
     pub fps: Option<f64>,
     /// Cover art stored as a video stream.
     pub attached_pic: bool,
+    /// Length in seconds, when ffprobe reports one: the stream's own
+    /// `duration`, or Matroska's `DURATION` tag.
+    pub duration: Option<f64>,
 }
 
 impl Stream {
@@ -49,8 +52,20 @@ impl Stream {
 pub struct MediaInfo {
     pub duration: Option<f64>,
     pub bit_rate: Option<u64>,
+    /// ffprobe's `format_name`, e.g. `mov,mp4,m4a,3gp,3g2,mj2` or `aac`.
+    pub format_name: String,
     pub streams: Vec<Stream>,
 }
+
+/// Raw, elementary streams: no index and no length in a header, so ffprobe
+/// estimates their lengths from the bitrate of the first frames ("Estimating
+/// duration from bitrate"). For variable bitrate that can be far off.
+#[rustfmt::skip]
+const ESTIMATED_LENGTH: &[&str] = &[
+    "aac", "mp3", "ac3", "eac3", "dts", "truehd", "mlp", "amr", "amrnb", "amrwb", "loas",
+    "latm", "h261", "h263", "h264", "hevc", "vvc", "m4v", "mpegvideo", "cavsvideo", "vc1",
+    "mjpeg", "obu",
+];
 
 impl MediaInfo {
     pub fn of(&self, kind: Kind) -> impl Iterator<Item = &Stream> {
@@ -62,6 +77,71 @@ impl MediaInfo {
     pub fn primary_video(&self) -> Option<&Stream> {
         self.of(Kind::Video).next()
     }
+
+    /// True when ffprobe only estimates this file's lengths (a raw stream
+    /// such as ADTS AAC or MP3), so they must not be relied on.
+    pub fn lengths_are_estimates(&self) -> bool {
+        self.format_name
+            .split(',')
+            .any(|name| ESTIMATED_LENGTH.contains(&name.trim()))
+    }
+
+    /// How long the `kept` streams of this file last, from what the file
+    /// states rather than an estimate: the longest one with its own length;
+    /// the container's length only when the file holds nothing else (a
+    /// container length counts every track, subtitles and data included).
+    /// `None` when that is unknown or estimated.
+    pub fn measured_length(&self, kept: &[&Stream]) -> Option<f64> {
+        if self.lengths_are_estimates() || kept.is_empty() {
+            return None;
+        }
+        longest(kept.iter().copied()).or_else(|| {
+            let only_kept = self
+                .streams
+                .iter()
+                .all(|s| kept.iter().any(|k| k.index == s.index));
+            self.duration
+                .filter(|d| only_kept && d.is_finite() && *d > 0.0)
+        })
+    }
+}
+
+/// The longest of these streams' reported lengths; `None` when none says.
+pub fn longest<'a>(streams: impl IntoIterator<Item = &'a Stream>) -> Option<f64> {
+    streams
+        .into_iter()
+        .filter_map(|s| s.duration)
+        .fold(None, |most: Option<f64>, d| {
+            Some(most.map_or(d, |m| m.max(d)))
+        })
+}
+
+/// `HH:MM:SS.fraction`, the form of Matroska's `DURATION` tag.
+fn clock(v: &Value) -> Option<f64> {
+    let mut parts = v.as_str()?.trim().split(':');
+    let (h, m, s) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let (h, m, s): (f64, f64, f64) = (h.parse().ok()?, m.parse().ok()?, s.parse().ok()?);
+    let total = h * 3600.0 + m * 60.0 + s;
+    (total.is_finite() && total >= 0.0).then_some(total)
+}
+
+/// A stream's length: `duration`, else a `DURATION` tag (any case, also
+/// `DURATION-eng` as some muxers write it).
+fn stream_duration(s: &Value) -> Option<f64> {
+    num(&s["duration"])
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .or_else(|| {
+            s["tags"].as_object()?.iter().find_map(|(key, value)| {
+                key.to_ascii_uppercase()
+                    .starts_with("DURATION")
+                    .then(|| clock(value))
+                    .flatten()
+            })
+        })
+        .filter(|d| *d > 0.0)
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -83,6 +163,10 @@ pub fn parse(json: &str) -> Result<MediaInfo, AppError> {
             .as_str()
             .and_then(|s| s.parse().ok()),
         bit_rate: num(&root["format"]["bit_rate"]).map(|b| b as u64),
+        format_name: root["format"]["format_name"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
         streams: Vec::new(),
     };
     for s in root["streams"].as_array().into_iter().flatten() {
@@ -116,6 +200,7 @@ pub fn parse(json: &str) -> Result<MediaInfo, AppError> {
             bit_rate: num(&s["bit_rate"]).map(|b| b as u64),
             fps: fraction(&s["avg_frame_rate"]).or_else(|| fraction(&s["r_frame_rate"])),
             attached_pic: s["disposition"]["attached_pic"].as_i64() == Some(1),
+            duration: stream_duration(s),
         });
         if info.duration.is_none() {
             info.duration = num(&s["duration"]);
@@ -221,6 +306,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(info.streams[0].display_size(), (2, 4));
+    }
+
+    #[test]
+    fn stream_lengths_come_from_duration_or_the_matroska_tag() {
+        let info = parse(
+            r#"{"streams":[
+              {"index":0,"codec_type":"video","duration":"3.000000"},
+              {"index":1,"codec_type":"audio","duration":"N/A","tags":{"DURATION":"00:00:03.623000000"}},
+              {"index":2,"codec_type":"subtitle","tags":{"DURATION-eng":"00:01:10.5"}},
+              {"index":3,"codec_type":"data","tags":{"DURATION":"nonsense"}}],
+              "format":{"duration":"70.5"}}"#,
+        )
+        .unwrap();
+        let d: Vec<Option<f64>> = info.streams.iter().map(|s| s.duration).collect();
+        assert_eq!(d[0], Some(3.0));
+        assert!((d[1].unwrap() - 3.623).abs() < 1e-9);
+        assert_eq!(d[2], Some(70.5));
+        assert_eq!(d[3], None);
+        assert_eq!(longest(&info.streams[..2]), Some(3.623));
+        assert_eq!(longest(&info.streams[3..]), None);
+    }
+
+    #[test]
+    fn measured_lengths_skip_estimates_and_lengths_that_count_other_tracks() {
+        let raw = parse(
+            r#"{"streams":[{"index":0,"codec_type":"audio","codec_name":"aac","duration":"206.07"}],
+              "format":{"format_name":"aac","duration":"206.07"}}"#,
+        )
+        .unwrap();
+        assert!(raw.lengths_are_estimates());
+        assert_eq!(raw.measured_length(&[&raw.streams[0]]), None);
+
+        // No stream states a length: the container's counts only when the
+        // file holds nothing but the kept streams.
+        let mkv = parse(
+            r#"{"streams":[
+              {"index":0,"codec_type":"video","codec_name":"mpeg4"},
+              {"index":1,"codec_type":"audio","codec_name":"aac"},
+              {"index":2,"codec_type":"subtitle","codec_name":"subrip","duration":"10.0"}],
+              "format":{"format_name":"matroska,webm","duration":"10.0"}}"#,
+        )
+        .unwrap();
+        assert!(!mkv.lengths_are_estimates());
+        assert_eq!(
+            mkv.measured_length(&[&mkv.streams[0], &mkv.streams[1]]),
+            None
+        );
+        let all: Vec<&Stream> = mkv.streams.iter().collect();
+        assert_eq!(mkv.measured_length(&all), Some(10.0));
+        assert_eq!(mkv.measured_length(&[]), None);
     }
 
     #[test]

@@ -14,7 +14,6 @@
 use super::options::{compute_resize_target, ImageOptions};
 use crate::app_error::AppError;
 use crate::conversion::types::{ConversionRequest, ConversionResult};
-use image::ImageReader;
 use std::path::Path;
 
 /// Alpha-composite an RGBA image over a solid white background, returning raw RGB bytes.
@@ -39,8 +38,60 @@ fn flatten_rgba_to_rgb_over_white(rgba: &image::RgbaImage) -> Vec<u8> {
 /// re-encoded instead, so the read stays bounded by the pixel budget.
 const JPEG_EMBED_EXTRA_BYTES: u64 = 4 * 1024 * 1024;
 
+/// The JPEG's own bytes with its size and whether it is gray, when they can
+/// go into the PDF as they are (`/DCTDecode`): an 8-bit Huffman-coded gray
+/// or RGB frame, upright, not resized, within the pixel budget, and not much
+/// bigger than its pixels. Anything else (CMYK, 12-bit, rotated, or a header
+/// this check does not follow) is `None`, and the caller decodes the file
+/// and writes Flate: an odd header never refuses a file that converts.
+fn jpeg_to_embed(input_path: &Path, options: &ImageOptions) -> Option<(u32, u32, Vec<u8>, bool)> {
+    use super::formats::raster::read_jpeg_header;
+    use image::ImageDecoder;
+    use std::io::{Cursor, Read};
+
+    let file = std::fs::File::open(input_path).ok()?;
+    let header = read_jpeg_header(&mut std::io::BufReader::new(file)).ok()?;
+    let (w, h) = (header.width, header.height);
+    if !header.embeddable_in_pdf()
+        || compute_resize_target(w, h, options).is_some()
+        || crate::image_limits::check_pixel_budget(&crate::image_limits::dimensions_from_pair(w, h))
+            .is_err()
+    {
+        return None;
+    }
+    let grayscale = header.components == 1;
+    let cap = u64::from(w) * u64::from(h) * u64::from(header.components) + JPEG_EMBED_EXTRA_BYTES;
+    if std::fs::metadata(input_path).ok()?.len() > cap {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(input_path)
+        .and_then(|f| f.take(cap + 1).read_to_end(&mut bytes))
+        .ok()?;
+    // The bytes that go into the PDF must be the JPEG that was checked: same
+    // header, not grown since.
+    if bytes.len() as u64 > cap || read_jpeg_header(&mut Cursor::new(&bytes)).ok()? != header {
+        return None;
+    }
+    // The decoder must agree on size and colour. PDF readers ignore EXIF, so
+    // a rotated or mirrored photo is decoded (which applies the orientation)
+    // instead of embedded sideways.
+    let mut decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).ok()?;
+    let color = if grayscale {
+        image::ColorType::L8
+    } else {
+        image::ColorType::Rgb8
+    };
+    let agrees = decoder.dimensions() == (w, h)
+        && decoder.color_type() == color
+        && super::formats::raster::orientation(&mut decoder)
+            == image::metadata::Orientation::NoTransforms;
+    agrees.then_some((w, h, bytes, grayscale))
+}
+
 /// Generate one PDF page from any readable raster input.
-/// Without resize, grayscale/RGB JPEG is embedded directly as /DCTDecode.
+/// Without resize, an 8-bit grayscale/RGB JPEG is embedded directly as
+/// /DCTDecode (`jpeg_to_embed`); CMYK and other JPEGs are decoded.
 /// Other raster formats are decoded once (including registered modules),
 /// resized when requested, flattened over white, and written as RGB /FlateDecode.
 /// Page policy: one output pixel equals one PDF point.
@@ -63,56 +114,11 @@ fn convert_to_pdf(
         super::validate::validate_static_gif(input_path)?;
     }
 
-    let mut direct_jpeg = None;
-    if probed_format.0 == "jpg" {
-        // Parse dimensions before loading the entire JPEG into memory.
-        let file = std::fs::File::open(input_path)
-            .map_err(|e| AppError::Execute(format!("Failed to open JPEG: {}", e)))?;
-        let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::BufReader::new(file))
-            .map_err(|e| AppError::Execute(format!("Failed to parse JPEG header: {}", e)))?;
-        let (w, h) = image::ImageDecoder::dimensions(&decoder);
-        crate::image_limits::check_pixel_budget(&crate::image_limits::dimensions_from_pair(w, h))?;
-        // PDF readers ignore EXIF: a rotated or mirrored photo is decoded
-        // (which applies the orientation) instead of embedded as is.
-        let upright = super::formats::raster::orientation(&mut decoder)
-            == image::metadata::Orientation::NoTransforms;
-        if upright && compute_resize_target(w, h, options).is_none() {
-            let color = image::ImageDecoder::color_type(&decoder);
-            let grayscale = match color {
-                image::ColorType::Rgb8 => false,
-                image::ColorType::L8 => true,
-                _ => {
-                    return Err(AppError::Execute(format!(
-                        "Unsupported JPEG color type {:?} for PDF embedding",
-                        color
-                    )));
-                }
-            };
-            let channels = if grayscale { 1 } else { 3 };
-            let cap = (w as u64) * (h as u64) * channels + JPEG_EMBED_EXTRA_BYTES;
-            let fits = std::fs::metadata(input_path)
-                .map(|m| m.len() <= cap)
-                .unwrap_or(false);
-            if fits {
-                use std::io::Read;
-                let mut bytes = Vec::new();
-                std::fs::File::open(input_path)
-                    .and_then(|f| f.take(cap + 1).read_to_end(&mut bytes))
-                    .map_err(|e| AppError::Execute(format!("Failed to read JPEG: {}", e)))?;
-                // The bytes that go into the PDF must be the JPEG that was
-                // checked: same header, same size and color, not grown since.
-                let same = bytes.len() as u64 <= cap
-                    && image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&bytes))
-                        .is_ok_and(|d| {
-                            image::ImageDecoder::dimensions(&d) == (w, h)
-                                && image::ImageDecoder::color_type(&d) == color
-                        });
-                if same {
-                    direct_jpeg = Some((w, h, bytes, grayscale));
-                }
-            }
-        }
-    }
+    let direct_jpeg = if probed_format.0 == "jpg" {
+        jpeg_to_embed(input_path, options)
+    } else {
+        None
+    };
 
     let (width, height, image_data, filter, is_grayscale) =
         if let Some((w, h, bytes, grayscale)) = direct_jpeg {
@@ -120,13 +126,7 @@ fn convert_to_pdf(
         } else {
             // Defense in depth even when callers bypass the handler's validate step.
             crate::image_limits::validate_image_dimensions(input_path)?;
-            let mut image = match super::formats::sniff_file(input_path).and_then(|m| m.decode) {
-                Some(decode) => decode(input_path)?,
-                None => ImageReader::open(input_path)
-                    .map_err(|e| AppError::Execute(format!("Failed to open image: {}", e)))?
-                    .decode()
-                    .map_err(|e| AppError::Execute(format!("Failed to decode image: {}", e)))?,
-            };
+            let mut image = super::formats::decode_file(input_path)?;
             if let Some((w, h)) = compute_resize_target(image.width(), image.height(), options) {
                 image = image.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
             }
@@ -202,13 +202,8 @@ pub fn execute_image_conversion(request: &ConversionRequest) -> Result<Conversio
         });
     }
 
-    // Determine if input is SVG based on resolved input format or extension fallback
-    let input_ext = input_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-    let is_svg = input_ext == "svg";
+    // SVG by content, as validate probed it: a PNG named `.svg` is a PNG.
+    let is_svg = super::probe::probe_image(input_path)?.0 == "svg";
 
     // Load image: SVG uses the dedicated rasterizer, raster uses the standard path
     let mut img = if is_svg {
@@ -221,14 +216,8 @@ pub fn execute_image_conversion(request: &ConversionRequest) -> Result<Conversio
         // Defense-in-depth: reject oversized images before full pixel decode
         crate::image_limits::validate_image_dimensions(input_path)?;
 
-        // Load raster image: a format module if one claims the file, else the image crate
-        match super::formats::sniff_file(input_path).and_then(|m| m.decode) {
-            Some(decode) => decode(input_path)?,
-            None => ImageReader::open(input_path)
-                .map_err(|e| AppError::Execute(format!("Failed to open image: {}", e)))?
-                .decode()
-                .map_err(|e| AppError::Execute(format!("Failed to decode image: {}", e)))?,
-        }
+        // The module the file's signature names decodes it.
+        super::formats::decode_file(input_path)?
     };
 
     // Apply Resizing if needed (SVG already scaled during rasterization)
@@ -270,7 +259,8 @@ pub fn execute_image_conversion(request: &ConversionRequest) -> Result<Conversio
 mod tests {
     use super::*;
     use crate::conversion::types::{AssetFamily, OutputFormat};
-    use image::{ImageBuffer, RgbImage};
+    use crate::test_utils::create_oriented_jpg;
+    use image::{ImageBuffer, ImageReader, RgbImage};
     use serde_json::json;
 
     /// Assert no temporary debris (zero_fs .tmp.UUID pattern) exists in a directory.
@@ -1423,6 +1413,38 @@ mod tests {
         assert!(text.contains("/DCTDecode"));
     }
 
+    const CMYK_JPG: &str = "tests/fixtures/cmyk_8x4.jpg";
+
+    /// A CMYK JPEG cannot go into a PDF as `/DCTDecode` under DeviceRGB
+    /// (readers show garbage): it is decoded and written as RGB Flate.
+    #[test]
+    fn cmyk_jpeg_to_pdf_is_decoded_not_embedded() {
+        let output_dir = tempfile::tempdir().unwrap();
+        let output = output_dir.path().join("cmyk.pdf");
+        let req = make_request(CMYK_JPG, output.to_str().unwrap(), "pdf", 90, false);
+        execute_image_conversion(&req).unwrap();
+        let text = String::from_utf8_lossy(&std::fs::read(&output).unwrap()).into_owned();
+        assert!(text.contains("/MediaBox [0 0 8 4]"), "{text}");
+        assert!(text.contains("/FlateDecode"), "decoded, not embedded");
+        assert!(text.contains("/DeviceRGB"));
+        assert!(!text.contains("/DCTDecode"), "CMYK must not be embedded");
+    }
+
+    #[test]
+    fn cmyk_jpeg_converts_to_rgb_png() {
+        let output_dir = tempfile::tempdir().unwrap();
+        let output = output_dir.path().join("cmyk.png");
+        convert_through_handler(Path::new(CMYK_JPG), &output, "png");
+        let img = ImageReader::open(&output)
+            .unwrap()
+            .decode()
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(img.dimensions(), (8, 4));
+        let [r, g, b] = img.get_pixel(4, 2).0;
+        assert!(r > 200 && g < 60 && b < 60, "red, got {r} {g} {b}");
+    }
+
     #[test]
     fn execute_pdf_accepts_all_existing_raster_formats() {
         // GIF is a single frame; QOI is served by the format module registry.
@@ -1547,47 +1569,14 @@ mod tests {
         );
         let result = execute_image_conversion(&req);
         assert!(result.is_err(), "Malformed JPEG to PDF must fail");
+        // Not a JPEG at all, whatever its name says: refused by content.
         let err = result.unwrap_err().to_string().to_lowercase();
         assert!(
-            err.contains("jpeg"),
-            "Error should mention JPEG, got: {}",
+            err.contains("unknown image format"),
+            "Error should say the content is not an image, got: {}",
             err
         );
-    }
-
-    /// 32x16 JPEG, red top-left 16x8 block on blue, with an EXIF APP1
-    /// segment (Orientation tag) spliced in right after SOI, as phones write.
-    fn create_oriented_jpg(orientation: u8) -> tempfile::NamedTempFile {
-        let img: RgbImage = ImageBuffer::from_fn(32, 16, |x, y| {
-            if x < 16 && y < 8 {
-                image::Rgb([255, 0, 0])
-            } else {
-                image::Rgb([0, 0, 255])
-            }
-        });
-        let mut jpeg = Vec::new();
-        img.write_to(
-            &mut std::io::Cursor::new(&mut jpeg),
-            image::ImageFormat::Jpeg,
-        )
-        .unwrap();
-        #[rustfmt::skip]
-        let exif: Vec<u8> = [
-            &b"Exif\0\0MM\0\x2A\0\0\0\x08"[..], // big-endian TIFF header, IFD0 at 8
-            &[0, 1],                             // one entry
-            &[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0], // Orientation, SHORT
-            &[0, 0, 0, 0],                       // no next IFD
-        ]
-        .concat();
-        let len = (exif.len() + 2) as u16;
-        let mut bytes = jpeg[..2].to_vec();
-        bytes.extend_from_slice(&[0xFF, 0xE1]);
-        bytes.extend_from_slice(&len.to_be_bytes());
-        bytes.extend_from_slice(&exif);
-        bytes.extend_from_slice(&jpeg[2..]);
-        let f = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
-        std::fs::write(f.path(), bytes).unwrap();
-        f
+        assert!(!output.exists());
     }
 
     fn is_red(p: image::Rgba<u8>) -> bool {
@@ -1688,5 +1677,142 @@ mod tests {
             text.contains("/FlateDecode"),
             "oriented JPEG must not be embedded raw"
         );
+    }
+
+    // ═══════════════════════════════════════════
+    // Identity by content, not by extension
+    // ═══════════════════════════════════════════
+
+    /// Probe, validate and execute through the handler, as the registry does.
+    fn convert_through_handler(input: &std::path::Path, output: &std::path::Path, format: &str) {
+        use crate::conversion::traits::ConverterHandler;
+        let handler = super::super::ImageConverterHandler;
+        let req = make_request(
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            format,
+            90,
+            false,
+        );
+        handler
+            .validate(&req)
+            .unwrap_or_else(|e| panic!("validate {}: {e}", input.display()));
+        handler
+            .execute(&req)
+            .unwrap_or_else(|e| panic!("execute {}: {e}", input.display()));
+    }
+
+    #[test]
+    fn png_named_svg_converts_as_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("icon.svg");
+        let source = image::RgbaImage::from_fn(8, 8, |x, y| {
+            image::Rgba([(x * 30) as u8, (y * 30) as u8, 77, 255])
+        });
+        source
+            .save_with_format(&input, image::ImageFormat::Png)
+            .unwrap();
+        let output = dir.path().join("icon.webp");
+        convert_through_handler(&input, &output, "webp");
+        let back = ImageReader::open(&output).unwrap().decode().unwrap();
+        assert_eq!(
+            back.to_rgba8(),
+            source,
+            "lossless WebP keeps the PNG pixels"
+        );
+    }
+
+    #[test]
+    fn svg_named_png_converts_as_svg() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("logo.png");
+        std::fs::write(
+            &input,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"6\"><rect width=\"10\" height=\"6\" fill=\"#ff0000\"/></svg>",
+        )
+        .unwrap();
+        assert_eq!(super::super::probe::probe_image(&input).unwrap().0, "svg");
+        let output = dir.path().join("out.png");
+        convert_through_handler(&input, &output, "png");
+        let back = ImageReader::open(&output).unwrap().decode().unwrap();
+        assert_eq!((back.width(), back.height()), (10, 6));
+        assert!(is_red(back.to_rgba8().get_pixel(5, 3).to_owned()));
+    }
+
+    /// A 2x2 RGB BigTIFF (`II+\0`, 64-bit offsets), uncompressed, one strip:
+    /// red, green / blue, white.
+    fn bigtiff_2x2() -> Vec<u8> {
+        const SHORT: u16 = 3;
+        const LONG: u16 = 4;
+        let entries: [(u16, u16, u64, [u8; 8]); 10] = {
+            let short = |v: u16| {
+                let mut b = [0u8; 8];
+                b[..2].copy_from_slice(&v.to_le_bytes());
+                b
+            };
+            let long = |v: u32| {
+                let mut b = [0u8; 8];
+                b[..4].copy_from_slice(&v.to_le_bytes());
+                b
+            };
+            let pixels_at: u32 = 16 + 8 + 10 * 20 + 8;
+            [
+                (256, SHORT, 1, short(2)),                 // ImageWidth
+                (257, SHORT, 1, short(2)),                 // ImageLength
+                (258, SHORT, 3, [8, 0, 8, 0, 8, 0, 0, 0]), // BitsPerSample
+                (259, SHORT, 1, short(1)),                 // Compression: none
+                (262, SHORT, 1, short(2)),                 // Photometric: RGB
+                (273, LONG, 1, long(pixels_at)),           // StripOffsets
+                (277, SHORT, 1, short(3)),                 // SamplesPerPixel
+                (278, SHORT, 1, short(2)),                 // RowsPerStrip
+                (279, LONG, 1, long(12)),                  // StripByteCounts
+                (284, SHORT, 1, short(1)),                 // PlanarConfiguration
+            ]
+        };
+        let mut out = b"II\x2B\x00\x08\x00\x00\x00".to_vec();
+        out.extend_from_slice(&16u64.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            out.extend_from_slice(&value);
+        }
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]);
+        out
+    }
+
+    fn assert_bigtiff_pixels(png: &std::path::Path) {
+        let back = ImageReader::open(png).unwrap().decode().unwrap().to_rgb8();
+        assert_eq!(back.dimensions(), (2, 2));
+        assert_eq!(back.get_pixel(0, 0).0, [255, 0, 0]);
+        assert_eq!(back.get_pixel(1, 0).0, [0, 255, 0]);
+        assert_eq!(back.get_pixel(0, 1).0, [0, 0, 255]);
+        assert_eq!(back.get_pixel(1, 1).0, [255, 255, 255]);
+    }
+
+    /// A BigTIFF named `.tiff` converted before the TIFF module knew the
+    /// BigTIFF signature (through the extension fallbacks); it must still.
+    #[test]
+    fn bigtiff_named_tiff_still_converts() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("scan.tiff");
+        std::fs::write(&input, bigtiff_2x2()).unwrap();
+        let output = dir.path().join("scan.png");
+        convert_through_handler(&input, &output, "png");
+        assert_bigtiff_pixels(&output);
+    }
+
+    /// The signature, not the name, makes it a TIFF.
+    #[test]
+    fn bigtiff_is_recognised_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("scan.bin");
+        std::fs::write(&input, bigtiff_2x2()).unwrap();
+        assert_eq!(super::super::probe::probe_image(&input).unwrap().0, "tiff");
+        let output = dir.path().join("scan.png");
+        convert_through_handler(&input, &output, "png");
+        assert_bigtiff_pixels(&output);
     }
 }

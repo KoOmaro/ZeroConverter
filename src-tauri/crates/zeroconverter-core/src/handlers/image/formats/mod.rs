@@ -114,6 +114,16 @@ pub fn sniff_file(path: &Path) -> Option<&'static ImageFormatModule> {
     sniff(&header[..n])
 }
 
+/// The one way to decode a raster file: the module its signature names
+/// decodes it (and applies its EXIF orientation). The extension is never
+/// consulted; a file no module claims is refused.
+pub fn decode_file(path: &Path) -> Result<DynamicImage, AppError> {
+    let decode = sniff_file(path).and_then(|m| m.decode).ok_or_else(|| {
+        AppError::Probe("Unsupported or unknown image format signature".to_string())
+    })?;
+    decode(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

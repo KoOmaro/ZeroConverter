@@ -414,6 +414,76 @@ async fn overwrite_false_preserves_existing_file_bytes() {
     );
 }
 
+/// Runs one job of a batch to the end and returns the path it wrote.
+async fn run_in_batch(
+    pipeline: &ConversionPipeline,
+    manager: &Arc<JobManager>,
+    batch: &str,
+    input: &Path,
+    output_root: &Path,
+) -> String {
+    let req = make_naming_request(
+        AssetFamily::Audio,
+        input,
+        output_root,
+        "mp3",
+        Some(serde_json::json!({ "overwrite": true })),
+    );
+    let job_id = manager.create_job_in_batch(req.clone(), Some(batch.to_string()));
+    manager.update_status(&job_id, JobStatus::Pending).unwrap();
+    pipeline
+        .run(
+            req,
+            job_id.clone(),
+            manager.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let job = manager.get_job(&job_id).unwrap();
+    assert_eq!(job.status, JobStatus::Completed);
+    job.request.output_path
+}
+
+#[tokio::test]
+async fn overwrite_never_replaces_an_output_of_the_same_batch() {
+    let (pipeline, manager) = setup().await;
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (dir_a.path().join("rock.wav"), dir_b.path().join("rock.wav"));
+    std::fs::copy(create_test_wav(1, 44100, 100).path(), &a).unwrap();
+    std::fs::copy(create_test_wav(1, 44100, 100).path(), &b).unwrap();
+    let out = tempfile::tempdir().unwrap();
+
+    let first = run_in_batch(&pipeline, &manager, "b1", &a, out.path()).await;
+    std::fs::write(&first, b"first job output").unwrap();
+    let second = run_in_batch(&pipeline, &manager, "b1", &b, out.path()).await;
+
+    assert!(first.ends_with("rock.mp3"), "{first}");
+    assert!(second.ends_with("rock (1).mp3"), "{second}");
+    assert_eq!(std::fs::read(&first).unwrap(), b"first job output");
+}
+
+#[tokio::test]
+async fn overwrite_still_replaces_a_file_from_before_the_batch() {
+    let (pipeline, manager) = setup().await;
+    let input = create_test_wav(1, 44100, 100);
+    let stem = input
+        .path()
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let out = tempfile::tempdir().unwrap();
+    let old = out.path().join(format!("{stem}.mp3"));
+    std::fs::write(&old, b"older file").unwrap();
+
+    let written = run_in_batch(&pipeline, &manager, "b1", input.path(), out.path()).await;
+
+    assert_eq!(Path::new(&written), old);
+    assert_eq!(std::fs::read(&old).unwrap(), b"mock-output-data");
+}
+
 // ═══════════════════════════════════════════
 // Output Folder Validation Tests
 // ═══════════════════════════════════════════

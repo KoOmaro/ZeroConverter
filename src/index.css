@@ -37,7 +37,7 @@
 
   --text-primary: 213 30% 93%;    /* #E6E8EA */
   --text-secondary: 210 10% 69%; /* #A8B0B8 */
-  --text-tertiary: 210 8% 49%;
+  --text-tertiary: 210 8% 54%;   /* ≥ 4.5:1 on every background (scripts/check-contrast.mjs) */
   --text-disabled: 215 5% 43%;
   --text-on-accent: 213 30% 93%; /* #E7ECF2 */
 
@@ -123,7 +123,7 @@
 
   --text-primary: 213 14% 12%;
   --text-secondary: 211 13% 32%;
-  --text-tertiary: 211 11% 43%;
+  --text-tertiary: 211 11% 40%;
   --text-disabled: 213 11% 60%;
   --text-on-accent: 0 0% 100%;
 
@@ -172,10 +172,10 @@
   --press-veil: 213 14% 12% / 0.09;
 }
 
-/* Section labels in Graphite Steel (#6E7681);
+/* Section labels in Graphite Steel (slightly bluer than tertiary text);
    other palettes use their own tertiary text. */
 :root[data-theme="dark"] {
-  --text-section: 214 8% 47%;
+  --text-section: 214 8% 54%;
 }
 
 /* ═══ ZeroFoundry studio palettes. Anything not set here comes
@@ -200,7 +200,7 @@
   --border-layout: 268 15% 19%;
   --text-primary: 18 23% 91%;
   --text-secondary: 274 17% 74%;
-  --text-tertiary: 272 14% 60%;
+  --text-tertiary: 272 14% 63%;
   --text-disabled: 271 10% 48%;
   --text-on-accent: 264 15% 13%;
   --accent: 263 44% 74%;
@@ -252,7 +252,7 @@
   --border-layout: 39 25% 13%;
   --text-primary: 35 42% 91%;
   --text-secondary: 36 19% 66%;
-  --text-tertiary: 37 15% 47%;
+  --text-tertiary: 37 15% 53%;
   --text-disabled: 36 14% 38%;
   --text-on-accent: 38 51% 93%;
   --accent: 21 57% 35%;
@@ -304,7 +304,7 @@
   --border-layout: 99 14% 20%;
   --text-primary: 60 21% 88%;
   --text-secondary: 90 14% 66%;
-  --text-tertiary: 95 11% 54%;
+  --text-tertiary: 95 11% 60%;
   --text-disabled: 99 10% 41%;
   --text-on-accent: 111 10% 14%;
   --accent: 92 25% 69%;

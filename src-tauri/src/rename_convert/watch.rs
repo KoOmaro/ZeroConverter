@@ -61,6 +61,11 @@ pub fn user_folders() -> Vec<PathBuf> {
     platform::user_folders()
 }
 
+/// The user's Desktop and the Public Desktop (both show on the Desktop).
+pub fn desktop_folders() -> Vec<PathBuf> {
+    platform::desktop_folders()
+}
+
 /// Should a rename at `full` reach the rule? `trusted` holds the keys of the
 /// user's folders. Inside one, yes unless it is in an engine or build folder
 /// below it (a folder the user picked is never skipped as a whole).
@@ -107,8 +112,109 @@ struct Roots {
     active: HashSet<String>,
     /// Folders that have a running thread (keys).
     running: HashSet<String>,
+    /// Folders whose thread is not listening right now: not opened yet, or
+    /// waiting to try again after an error (keys).
+    failing: HashSet<String>,
+    /// How many times a burst overflowed a watch buffer (its renames were
+    /// dropped, never guessed at).
+    overflows: u64,
     /// The user's folders (keys): every rename in them counts.
     trusted: Vec<String>,
+}
+
+impl Roots {
+    /// Whether renames in `folder_key` are heard right now: the watched root
+    /// that holds it has a thread, and that thread is listening.
+    fn hears(&self, folder_key: &str) -> bool {
+        self.active
+            .iter()
+            .filter(|root| folder_key.starts_with(root.as_str()))
+            .max_by_key(|root| root.len())
+            .is_some_and(|root| self.running.contains(root) && !self.failing.contains(root))
+    }
+}
+
+/// What a watch thread reports while it runs.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum WatchEvent {
+    /// The folder is open and being listened to.
+    Opened,
+    /// Too many renames at once: the ones in the burst were dropped.
+    Overflowed,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Why a watch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WatchEnd {
+    /// The folder was taken off the list: the thread stops.
+    Dropped,
+    /// The folder could not be opened or listened to (not there yet, a
+    /// network share that is down, a USB stick that is out).
+    CouldNotOpen,
+    /// It was listened to, then stopped on an error (drive removed).
+    Stopped,
+}
+
+/// The first wait before a failed watch is tried again; it doubles up to
+/// [`RETRY_MAX`].
+const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often a waiting thread checks that its folder is still wanted.
+const RETRY_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Runs `watch` until its folder is no longer wanted. After an error it
+/// waits (1 s, 2 s, 4 s … at most a minute, checking `still_wanted` every
+/// second) and opens the folder again, so a share that comes back or a USB
+/// stick plugged in again is heard without a restart. One thread per
+/// folder, as before.
+pub(crate) fn keep_watching(
+    mut watch: impl FnMut() -> WatchEnd,
+    mut still_wanted: impl FnMut() -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+) {
+    let mut backoff = RETRY_FIRST;
+    loop {
+        match watch() {
+            WatchEnd::Dropped => return,
+            // It had worked: the next failure starts the waits over.
+            WatchEnd::Stopped => backoff = RETRY_FIRST,
+            WatchEnd::CouldNotOpen => {}
+        }
+        let mut waited = std::time::Duration::ZERO;
+        while waited < backoff {
+            if !still_wanted() {
+                return;
+            }
+            let step = RETRY_TICK.min(backoff - waited);
+            sleep(step);
+            waited += step;
+        }
+        if !still_wanted() {
+            return;
+        }
+        backoff = (backoff * 2).min(RETRY_MAX);
+    }
+}
+
+/// Bytes for one watch buffer. Windows refuses more than 64 KB on a network
+/// folder (the watch then fails at once); a local drive gets 256 KB to ride
+/// out bursts (a build, an update).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn buffer_bytes(remote: bool) -> usize {
+    if remote {
+        64 * 1024
+    } else {
+        256 * 1024
+    }
+}
+
+/// `D:\` for `D:\Photos\`, `None` for a network path (`\\server\share\`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn drive_root(root: &str) -> Option<String> {
+    let bytes = root.as_bytes();
+    (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        .then(|| format!("{}\\", &root[..2]))
 }
 
 /// The set of watched folders; can change while the app runs.
@@ -128,8 +234,10 @@ impl Watcher {
     }
 
     /// `trusted` are the user's folders. Every fixed drive is listened to,
-    /// plus any trusted folder on another drive (USB, network). A removed
-    /// folder's thread stops at its next event and sends nothing more.
+    /// plus any trusted folder on another drive (USB, network), also one
+    /// that is not there yet: its thread keeps trying (see
+    /// [`keep_watching`]). A removed folder's thread stops at its next event,
+    /// or its next try, and sends nothing more.
     pub fn set_folders(&self, trusted: &[PathBuf]) {
         let mut all: Vec<PathBuf> = platform::fixed_drives();
         all.extend(trusted.iter().cloned());
@@ -142,10 +250,11 @@ impl Watcher {
         roots.active = folders.iter().map(|p| key(p)).collect();
         for folder in folders {
             let k = key(&folder);
-            if roots.running.contains(&k) || !folder.is_dir() {
+            if roots.running.contains(&k) {
                 continue;
             }
             roots.running.insert(k.clone());
+            roots.failing.insert(k.clone());
             let (tx, quick_filter, shared) =
                 (self.tx.clone(), self.quick_filter, Arc::clone(&self.roots));
             let root = folder.to_string_lossy().trim_end_matches('\\').to_string() + "\\";
@@ -161,6 +270,7 @@ impl Watcher {
                             let wanted = r.active.contains(&k);
                             if !wanted {
                                 r.running.remove(&k);
+                                r.failing.remove(&k);
                             }
                             wanted
                         })
@@ -169,25 +279,62 @@ impl Watcher {
                         let trusted = shared.lock().map(|r| r.trusted.clone()).unwrap_or_default();
                         admits(&trusted, full, platform::file_manager_in_front)
                     };
-                    let dropped =
-                        platform::watch_root(&root, &tx, quick_filter, &admit, &still_wanted);
-                    if !dropped {
-                        // Stopped on an error (folder deleted, drive gone).
-                        if let Ok(mut r) = shared.lock() {
-                            r.running.remove(&k);
+                    let report = |event: WatchEvent| {
+                        let Ok(mut r) = shared.lock() else {
+                            return;
+                        };
+                        match event {
+                            WatchEvent::Opened => {
+                                r.failing.remove(&k);
+                            }
+                            WatchEvent::Overflowed => {
+                                r.overflows += 1;
+                                crate::rename_convert::debug(&format!(
+                                    "watch {root} overflowed ({} so far): the renames in that burst were dropped",
+                                    r.overflows
+                                ));
+                            }
                         }
-                    }
+                    };
+                    keep_watching(
+                        || {
+                            let end = platform::watch_root(
+                                &root,
+                                &tx,
+                                quick_filter,
+                                &admit,
+                                &still_wanted,
+                                &report,
+                            );
+                            if end != WatchEnd::Dropped {
+                                // Not listening until the next try opens it.
+                                if let Ok(mut r) = shared.lock() {
+                                    r.failing.insert(k.clone());
+                                }
+                            }
+                            end
+                        },
+                        still_wanted,
+                        std::thread::sleep,
+                    );
                 });
             if spawned.is_err() {
                 roots.running.remove(&k);
             }
         }
     }
+
+    /// Whether renames in `folder` are heard right now. False while its
+    /// watch is failing (a network share that is down, a USB stick that is
+    /// out) and until the next try opens it.
+    pub fn is_watching(&self, folder: &Path) -> bool {
+        self.roots.lock().is_ok_and(|r| r.hears(&key(folder)))
+    }
 }
 
 #[cfg(windows)]
 mod platform {
-    use super::Rename;
+    use super::{Rename, WatchEnd, WatchEvent};
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::sync::mpsc::Sender;
@@ -211,6 +358,7 @@ mod platform {
     /// desktop) and the common alternatives.
     const FILE_MANAGERS: &[&str] = &[
         "explorer.exe",
+        "powertoys.powerrename.exe",
         "dopus.exe",
         "totalcmd64.exe",
         "totalcmd.exe",
@@ -265,7 +413,7 @@ mod platform {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-        FOLDERID_Pictures, FOLDERID_Videos, SHGetKnownFolderPath,
+        FOLDERID_Pictures, FOLDERID_PublicDesktop, FOLDERID_Videos, SHGetKnownFolderPath,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -309,15 +457,32 @@ mod platform {
         .collect()
     }
 
-    /// Blocks until the folder is gone or `still_wanted` says stop. Returns
-    /// true when it stopped because the folder was taken off the list.
+    pub fn desktop_folders() -> Vec<PathBuf> {
+        [&FOLDERID_Desktop, &FOLDERID_PublicDesktop]
+            .into_iter()
+            .filter_map(known_folder)
+            .collect()
+    }
+
+    /// A folder on another computer: a `\\server\share` path, or a drive
+    /// letter Windows reports as a network drive.
+    fn is_remote(root: &str) -> bool {
+        const DRIVE_REMOTE: u32 = 4;
+        root.starts_with("\\\\")
+            || super::drive_root(root)
+                .is_some_and(|d| unsafe { GetDriveTypeW(wide(&d).as_ptr()) } == DRIVE_REMOTE)
+    }
+
+    /// Blocks until the folder is gone or `still_wanted` says stop, and
+    /// says why it ended.
     pub fn watch_root(
         root: &str,
         tx: &Sender<Rename>,
         quick_filter: fn(&str) -> bool,
         admit: &dyn Fn(&str) -> bool,
         still_wanted: &dyn Fn() -> bool,
-    ) -> bool {
+        report: &dyn Fn(WatchEvent),
+    ) -> WatchEnd {
         let handle = unsafe {
             CreateFileW(
                 wide(root).as_ptr(),
@@ -334,13 +499,16 @@ mod platform {
                 "watch {root} could not open: {}",
                 std::io::Error::last_os_error()
             ));
-            return false;
+            return WatchEnd::CouldNotOpen;
         }
-        crate::rename_convert::debug(&format!("watching {root}"));
-        let mut dropped = false;
+        let remote = is_remote(root);
+        crate::rename_convert::debug(&format!("watching {root} (remote={remote})"));
+        report(WatchEvent::Opened);
+        let mut end = WatchEnd::CouldNotOpen;
         // DWORD-aligned buffer, as ReadDirectoryChangesW requires. A whole
-        // drive is busy; 256 KB rides out bursts (a build, an update).
-        let mut buf = vec![0u32; 64 * 1024];
+        // drive is busy; 256 KB rides out bursts (a build, an update), but a
+        // network folder refuses more than 64 KB.
+        let mut buf = vec![0u32; super::buffer_bytes(remote) / 4];
         let mut pending_old: Option<PathBuf> = None;
         loop {
             let mut bytes = 0u32;
@@ -362,15 +530,21 @@ mod platform {
                     "watch {root} stopped: {}",
                     std::io::Error::last_os_error()
                 ));
+                // Refused on the first call (e.g. a buffer the share does
+                // not take) counts as never opened: the waits keep growing.
                 break;
             }
+            // It listened once: a later error is a stop, not a refusal.
+            end = WatchEnd::Stopped;
             if !still_wanted() {
-                dropped = true;
+                end = WatchEnd::Dropped;
                 break;
             }
             if bytes == 0 {
-                // Buffer overflowed during a burst; renames in it are lost.
+                // Buffer overflowed during a burst; renames in it are lost,
+                // never rescanned (their intent is unknown).
                 pending_old = None;
+                report(WatchEvent::Overflowed);
                 continue;
             }
             let base = buf.as_ptr() as *const u8;
@@ -425,17 +599,21 @@ mod platform {
             }
         }
         unsafe { CloseHandle(handle) };
-        dropped
+        end
     }
 }
 
 #[cfg(not(windows))]
 mod platform {
-    use super::Rename;
+    use super::{Rename, WatchEnd, WatchEvent};
     use std::path::PathBuf;
     use std::sync::mpsc::Sender;
 
     pub fn user_folders() -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub fn desktop_folders() -> Vec<PathBuf> {
         Vec::new()
     }
 
@@ -453,8 +631,9 @@ mod platform {
         _quick_filter: fn(&str) -> bool,
         _admit: &dyn Fn(&str) -> bool,
         _still_wanted: &dyn Fn() -> bool,
-    ) -> bool {
-        false
+        _report: &dyn Fn(WatchEvent),
+    ) -> WatchEnd {
+        WatchEnd::CouldNotOpen
     }
 }
 
@@ -530,6 +709,101 @@ mod tests {
                 "c:\\users\\me\\documents2\\"
             ]
         );
+    }
+
+    #[test]
+    fn remote_roots_use_at_most_64_kib() {
+        assert_eq!(buffer_bytes(true), 64 * 1024);
+        assert!(buffer_bytes(false) > buffer_bytes(true));
+        assert_eq!(drive_root("Z:\\Photos\\").as_deref(), Some("Z:\\"));
+        assert_eq!(drive_root("c:\\").as_deref(), Some("c:\\"));
+        assert_eq!(drive_root("\\\\server\\share\\"), None);
+    }
+
+    /// Runs `keep_watching` with a scripted watch; returns how often it was
+    /// called and every sleep.
+    fn run_keep_watching(
+        ends: &[WatchEnd],
+        mut wanted: impl FnMut(usize) -> bool,
+    ) -> (usize, Vec<std::time::Duration>) {
+        let calls = std::cell::Cell::new(0);
+        let mut sleeps = Vec::new();
+        let mut checks = 0;
+        keep_watching(
+            || {
+                let end = ends[calls.get()];
+                calls.set(calls.get() + 1);
+                end
+            },
+            || {
+                checks += 1;
+                wanted(checks)
+            },
+            |d| sleeps.push(d),
+        );
+        (calls.get(), sleeps)
+    }
+
+    #[test]
+    fn a_failed_watch_is_retried_with_backoff() {
+        let s = std::time::Duration::from_secs;
+        let (calls, sleeps) = run_keep_watching(
+            &[
+                WatchEnd::CouldNotOpen,
+                WatchEnd::CouldNotOpen,
+                WatchEnd::Dropped,
+            ],
+            |_| true,
+        );
+        assert_eq!(calls, 3);
+        // 1 s, then 2 s in one-second steps.
+        assert_eq!(sleeps, [s(1), s(1), s(1)]);
+    }
+
+    #[test]
+    fn the_wait_grows_to_a_minute_and_starts_over_after_a_working_watch() {
+        let s = std::time::Duration::from_secs;
+        let mut ends = vec![WatchEnd::CouldNotOpen; 8];
+        ends.push(WatchEnd::Stopped);
+        ends.push(WatchEnd::Dropped);
+        let (calls, sleeps) = run_keep_watching(&ends, |_| true);
+        assert_eq!(calls, 10);
+        let total: std::time::Duration = sleeps.iter().sum();
+        // 1+2+4+8+16+32+60+60 after the refusals, then 1 after the stop.
+        assert_eq!(total, s(1 + 2 + 4 + 8 + 16 + 32 + 60 + 60 + 1));
+        assert!(sleeps.iter().all(|d| *d <= RETRY_TICK));
+    }
+
+    #[test]
+    fn a_dropped_folder_is_not_retried() {
+        // Taken off the list while waiting: no second try.
+        let (calls, sleeps) = run_keep_watching(&[WatchEnd::CouldNotOpen], |_| false);
+        assert_eq!((calls, sleeps.len()), (1, 0));
+        // Taken off the list during a long wait: it stops at the next check.
+        let (calls, sleeps) =
+            run_keep_watching(&[WatchEnd::CouldNotOpen, WatchEnd::CouldNotOpen], |check| {
+                check < 4
+            });
+        assert_eq!((calls, sleeps.len()), (2, 2));
+    }
+
+    #[test]
+    fn a_folder_is_heard_only_while_its_watch_listens() {
+        let mut roots = Roots::default();
+        let drive = key(Path::new("C:\\"));
+        let usb = key(Path::new("E:\\Photos"));
+        roots.active = [drive.clone(), usb.clone()].into();
+        roots.running = [drive.clone(), usb.clone()].into();
+        roots.failing = [usb.clone()].into();
+        assert!(roots.hears(&key(Path::new("C:\\Users\\me\\Desktop"))));
+        assert!(!roots.hears(&key(Path::new("E:\\Photos"))));
+        assert!(!roots.hears(&key(Path::new("E:\\Photos\\2024"))));
+        // A folder nobody watches.
+        assert!(!roots.hears(&key(Path::new("F:\\Other"))));
+        roots.failing.clear();
+        assert!(roots.hears(&key(Path::new("E:\\Photos"))));
+        roots.running.remove(&drive);
+        assert!(!roots.hears(&key(Path::new("C:\\Users\\me\\Desktop"))));
     }
 
     #[cfg(windows)]

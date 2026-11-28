@@ -59,12 +59,39 @@ pub fn validate_image_conversion(
     }
 
     let output_format = &request.output_format.0;
-    match find_descriptor(super::formats::all_descriptors(), output_format) {
-        Some(d) if d.can_write => {}
+    let output_id = match find_descriptor(super::formats::all_descriptors(), output_format) {
+        Some(d) if d.can_write => d.id,
         _ => {
             return Err(AppError::Validate(format!(
                 "Unsupported output format: {}",
                 output_format
+            )));
+        }
+    };
+
+    // The same rule `capabilities` advertises (`super::route_allowed`).
+    let input_id = find_descriptor(super::formats::all_descriptors(), &_input_format.0)
+        .filter(|d| d.can_read)
+        .map(|d| d.id);
+    match input_id {
+        Some(input_id) if super::route_allowed(input_id, output_id) => {}
+        Some("ico") => {
+            return Err(AppError::Validate(
+                "ICO to ICO conversion is not supported. Convert to a raster format instead."
+                    .to_string(),
+            ));
+        }
+        _ if output_id == "pdf" => {
+            return Err(AppError::Validate(format!(
+                "{} to PDF conversion is not supported (requires a readable raster input).",
+                _input_format.0.to_uppercase()
+            )));
+        }
+        _ => {
+            return Err(AppError::Validate(format!(
+                "{} to {} conversion is not supported.",
+                _input_format.0.to_uppercase(),
+                output_id.to_uppercase()
             )));
         }
     }
@@ -144,15 +171,8 @@ pub fn validate_image_conversion(
         crate::image_limits::validate_image_dimensions(input_path)?
     };
 
-    // ICO output: enforce 256x256 max and reject same-format ICO → ICO
-    if output_format == "ico" {
-        if _input_format.0.to_lowercase() == "ico" {
-            return Err(AppError::Validate(
-                "ICO to ICO conversion is not supported. Convert to a raster format instead."
-                    .to_string(),
-            ));
-        }
-
+    // ICO output: enforce 256x256 max (same-format ICO → ICO is refused above)
+    if output_id == "ico" {
         let (final_w, final_h) = match compute_resize_target(dims.width, dims.height, &options) {
             Some((w, h)) => (w, h),
             None => (dims.width, dims.height),
@@ -172,19 +192,6 @@ pub fn validate_image_conversion(
         return Err(AppError::Validate(
             "SVG output is not supported.".to_string(),
         ));
-    }
-
-    // PDF accepts every registered readable raster input, including image
-    // format modules. SVG is not part of the raster-to-PDF contract.
-    if find_descriptor(super::SPECIAL_FORMATS, output_format).is_some_and(|d| d.id == "pdf") {
-        let can_render = find_descriptor(super::formats::all_descriptors(), &_input_format.0)
-            .is_some_and(|d| d.can_read && d.id != "svg");
-        if !can_render {
-            return Err(AppError::Validate(format!(
-                "{} to PDF conversion is not supported (requires a readable raster input).",
-                _input_format.0.to_uppercase()
-            )));
-        }
     }
 
     Ok(())
@@ -302,6 +309,33 @@ mod tests {
             err.contains("does not exist"),
             "Expected 'does not exist', got: {}",
             err
+        );
+    }
+
+    /// A text file named `.png` is refused by the check, with a typed error,
+    /// not accepted by its name and refused later by the conversion.
+    #[test]
+    fn a_text_file_named_png_fails_validation() {
+        let mut input = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        std::io::Write::write_all(&mut input, b"Hello, this is not an image file at all.").unwrap();
+        let req = make_request(
+            input.path().to_str().unwrap(),
+            "/tmp/output_test.webp",
+            "webp",
+            80,
+            false,
+        );
+        let result = crate::conversion::registry::ConverterRegistry::standard()
+            .validate(AssetFamily::Image, &req);
+        assert!(
+            matches!(&result, Err(AppError::Probe(m)) if m.contains("unknown image format")),
+            "{result:?}"
+        );
+        // The dimension check alone says the same, not the image crate's guess.
+        let dims = crate::image_limits::read_image_dimensions(input.path());
+        assert!(
+            matches!(&dims, Err(AppError::Probe(m)) if m.contains("unknown image format")),
+            "{dims:?}"
         );
     }
 

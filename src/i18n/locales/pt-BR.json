@@ -105,7 +105,9 @@
     },
     "max_height": {
       "label": "Resolução"
-    }
+    },
+    "invalidInteger": "Digite um número inteiro.",
+    "invalidRange": "Digite um número inteiro de {{min}} a {{max}}."
   },
   "picker": {
     "optionLabel": "Formato de saída {{format}}",
@@ -121,7 +123,8 @@
     "nothingReadable": "Nenhum destes arquivos pode ser lido. Adicione imagens, texturas, HDR ou áudio.",
     "skipped_one": "{{count}} arquivo não pode ser lido e será ignorado.",
     "skipped_many": "{{count}} de arquivos não podem ser lidos e serão ignorados.",
-    "skipped_other": "{{count}} arquivos não podem ser lidos e serão ignorados."
+    "skipped_other": "{{count}} arquivos não podem ser lidos e serão ignorados.",
+    "fixOption": "Uma opção tem um valor que não pode ser usado. Corrija-o para converter."
   },
   "queue": {
     "title": "Fila",
@@ -249,7 +252,9 @@
     "unpacking": "Descompactando o FFmpeg",
     "compareChecksum": "Comparando a soma de verificação",
     "progressOf": "{{done}} de {{total}}",
-    "filesOf": "{{done}} de {{total}} arquivos"
+    "filesOf": "{{done}} de {{total}} arquivos",
+    "formatNeedsTitle": "{{format}} precisa do FFmpeg",
+    "formatNeedsBody": "O ZeroConverter grava {{format}} com o FFmpeg, baixado uma única vez ({{size}}) de {{host}}, conferido por uma soma de verificação fixa e guardado na pasta de dados do app. Todo o resto continua funcionando offline."
   },
   "quick": {
     "gone": "Esta conversão não está mais aguardando.",
@@ -257,7 +262,8 @@
     "longestSide": "Lado maior",
     "original": "Original",
     "cancel": "Cancelar",
-    "convert": "Converter"
+    "convert": "Converter",
+    "loading": "Carregando as opções…"
   },
   "settings": {
     "title": "Configurações",
@@ -329,7 +335,9 @@
     "updateCheck": "Verificar agora",
     "updateDownloading": "Baixando…",
     "updateRetry": "Tentar de novo",
-    "updateInstall": "Baixar e reiniciar"
+    "updateInstall": "Baixar e reiniciar",
+    "notWatched": "Não monitorada agora",
+    "notWatchedTitle": "Esta pasta não pode ser monitorada agora: pode não existir, estar em uma unidade desconectada ou inacessível na rede. Renomeações nela não são convertidas até ela voltar; o ZeroConverter continua tentando."
   },
   "sound": {
     "silver": "Prata",
@@ -420,7 +428,37 @@
       "folderStopped": "Deixados como estavam porque converter ao renomear foi desativado: {{count}}.",
       "folderNoFfmpeg": "Deixados como estavam porque precisam do FFmpeg: {{count}}. Baixe-o na janela que abriu e renomeie a pasta de novo.",
       "folderLarge": "Ignorados por terem mais de 100 MB: {{count}}. Renomeie-os um por um.",
-      "folderTaken": "Ignorados porque já existe um arquivo com o novo nome: {{count}}."
+      "folderTaken": "Ignorados porque já existe um arquivo com o novo nome: {{count}}.",
+      "queueFullTitle": "Arquivos demais de uma vez",
+      "queueFullBody": "Nomes restaurados sem converter: {{count}}. Renomeie de novo em grupos menores.",
+      "burstDoneTitle": "Mais {{count}} arquivos convertidos",
+      "burstDoneBody": "Os arquivos renomeados ao mesmo tempo estão prontos com os novos nomes.",
+      "folderOptionsTitle": "A janela de opções é só para arquivos individuais",
+      "folderOptionsBody": "{{name}} voltou ao nome antigo; nada foi convertido. Renomeie para {{plain}} para converter com as configurações padrão."
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "Esta imagem tem {{width}}×{{height}} px. O ICO aceita até {{maxWidth}}×{{maxHeight}} px: reduza-a para caber ou escolha outro formato."
+  },
+  "failure": {
+    "advice": {
+      "Io": "Não foi possível ler ou gravar o arquivo ou a pasta. Verifique se o arquivo ainda está lá e se a pasta permite gravação.",
+      "Format": "Não foi possível reconhecer este arquivo. Ele pode estar danificado ou em um formato que o app não lê.",
+      "Decode": "A conversão não terminou. O arquivo pode estar danificado; nada foi salvo.",
+      "Validation": "Esta conversão foi recusada antes de começar. Verifique as opções deste formato e tente de novo.",
+      "Internal": "Algo deu errado dentro do app. Tente de novo; se continuar acontecendo, relate com os detalhes abaixo."
+    },
+    "kind": {
+      "Io": "Leitura ou gravação de arquivos",
+      "Format": "Arquivo não reconhecido",
+      "Decode": "Conversão",
+      "Validation": "Opções ou rota recusadas",
+      "Internal": "Interno"
+    },
+    "stage": {
+      "Validate": "Verificação do pedido",
+      "Plan": "Preparação",
+      "Execute": "Conversão"
     }
   }
 }

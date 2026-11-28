@@ -120,6 +120,12 @@ impl ConverterHandler for VideoHandler {
         }
     }
 
+    /// Every writable target. MP4/MOV to an audio format may decode without
+    /// it, but falls back to FFmpeg when that fails, so the answer is yes.
+    fn needs_ffmpeg(&self, target: &str) -> bool {
+        find_descriptor(VIDEO_FORMATS, target).is_some_and(|d| d.can_write)
+    }
+
     fn validate(&self, request: &ConversionRequest) -> Result<(), AppError> {
         let input = Path::new(&request.input_path);
         if !input.exists() {
@@ -153,7 +159,7 @@ impl ConverterHandler for VideoHandler {
             }
         }
         if matches!(formats::target_of(&target), Some(formats::Target::Audio(_))) {
-            crate::handlers::audio::shape::AudioOptions::parse(&request.options)?;
+            crate::handlers::audio::shape::AudioOptions::parse_for(&target, &request.options)?;
         }
         let source = find_descriptor(VIDEO_FORMATS, &ext).filter(|d| d.can_read);
         let dest = find_descriptor(VIDEO_FORMATS, &target).filter(|d| d.can_write);
@@ -212,6 +218,18 @@ mod tests {
         assert_eq!(keys("wav"), ["sample_rate", "channels"]);
         assert_eq!(keys("m4a"), ["bitrate_kbps", "sample_rate", "channels"]);
         assert_eq!(keys("flac"), ["sample_rate", "channels"]);
+    }
+
+    #[test]
+    fn every_video_target_needs_ffmpeg() {
+        // Conservative: MP4/MOV to audio may decode natively, but can fall
+        // back to FFmpeg, so the answer is yes for every writable target.
+        for target in VIDEO_FORMATS.iter().filter(|d| d.can_write) {
+            assert!(VideoHandler.needs_ffmpeg(target.id), "{}", target.id);
+        }
+        assert!(VideoHandler.needs_ffmpeg("MKV"));
+        assert!(!VideoHandler.needs_ffmpeg("avi"), "AVI is read only");
+        assert!(!VideoHandler.needs_ffmpeg("png"));
     }
 
     #[test]

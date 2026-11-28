@@ -1,5 +1,65 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- With Overwrite on, converting two files with the same name into one folder no longer replaces the first result; the second is saved as `name (1)`.
+- Convert no longer converts a batch twice when clicked twice quickly, and files added while the app asks to download FFmpeg (or while a batch is being sent) stay in the list instead of disappearing.
+- Files that were still being read when Convert was pressed are no longer removed from the list without being converted; they stay for the next Convert.
+- A damaged or cut-off video no longer converts "successfully" into a shorter file; the job fails, nothing is saved, and rename-to-convert leaves the original alone.
+- Converting a video with two video tracks to GIF no longer gives wrong colours.
+- MP3 at 32–96 kbps is now written at the rate asked for (it was always 96 kbps or more).
+- AIFF files with 24-bit audio and an odd sample count now have the pad byte strict players expect.
+- A CMYK JPEG converted to PDF gave a broken page while reporting success; it is now converted properly.
+- A PSD with a saved selection came out partly transparent; it is now opaque unless the file says the image has transparency.
+- A PNG (or other image) named `.svg` failed to convert; SVG files with another extension now convert too. BigTIFF files are recognised by their content.
+- Previews of portrait phone photos showed sideways, and PSD, JPEG XL, KTX2 and other formats had no preview.
+- A damaged PSD of a few kilobytes could make the app reserve hundreds of megabytes before failing.
+- After a failed check of the FFmpeg encoder list (for example right after the download), the app asks again instead of reporting "no usable H.264 encoder" until restart.
+- A cancelled video conversion is stopped even in the last moment after FFmpeg has finished writing its progress.
+- Dropping thousands of files no longer freezes the window for seconds.
+- A file added again after it changed shows its new preview.
+- The ICO size warning is translated and no longer appears for another format.
+- Grey helper text is easier to read in every theme.
+- Previews no longer leave small leftover bookkeeping entries after failed or oversized images.
+- A withdrawn update is no longer offered or installed, and only one update install can run at a time.
+
+### Rename to convert
+
+- Renaming a folder with `+` (`Album.webp+`) no longer converts every file without asking; the folder gets its name back and a notice explains why.
+- Folder conversions leave hidden and system files alone (such as `Folder.jpg` from Windows Media Player).
+- Rename-to-convert works in added folders on network shares, and a folder that comes back (a USB stick plugged in again, a share that reconnects) is watched again without a restart. Settings shows when a folder is not being watched.
+- `photo.webp@64+` opens the options window with 64 as the longest side, and the size you set there is the one used.
+- Renaming hundreds of files at once converts them a few at a time on a fixed number of threads; quitting during a burst gives the waiting files their names back.
+- If the options window cannot open, or the app quits while it is waiting, the file gets its old name back instead of staying named `….webp+`.
+- Renames outside the Desktop no longer ask Explorer for icon positions (may help #5).
+
+### Changed
+
+- Converting audio to M4A or AAC asks to download FFmpeg first when it is missing, instead of failing; the question names the format.
+- M4A and AAC offer only the sample rates the AAC encoder supports.
+- WAV, FLAC and AIFF results say when a 32-bit or float source was rounded to 24-bit and how many samples were clipped, instead of "lossless".
+- Opus results name the bitrate written; video results name subtitle tracks that were converted.
+- ICO is no longer offered as a target for an `.ico` file (it always failed).
+- The `+` window waits for your saved options before showing them, and shows an `@N` size typed in the name.
+- Sizes and other typed numbers that cannot be used (0, negative, too large, not a number) are flagged under the field and Convert waits, instead of converting at full size or failing later.
+- Queue rows show the current step of long conversions, and failed conversions say what to do in your language.
+- Settings shows when a watched folder cannot be watched right now.
+- The installer now includes libwebp's licence and patent grant.
+
+### Command line
+
+- Option keys a format does not declare are now ignored, as documented (before, for example, PNG refused `quality: 0` and GIF from video refused `max_height`).
+- `overwrite: true` with inputs of the same name now succeeds (`rock.webp`, `rock (1).webp`) instead of failing the second item.
+- `capabilities`: each format says whether writing it starts FFmpeg (`needs_ffmpeg`), and `effects.child_processes[*].also_for` lists the audio outputs (M4A, AAC) that also start `ffmpeg` and `ffprobe`.
+- `capabilities`: M4A and AAC `sample_rate` is a choice of the 12 rates AAC supports, so the family-level `sample_rate` summary no longer prints `min`/`max`; MP3 and Opus `bitrate_kbps` carry a note on what is written.
+- `capabilities`: `ico` no longer lists `ico` as an output (it was always refused).
+- A sample rate AAC cannot write (such as 50000) is `invalid_request` at `validate` instead of a `conversion_failed` from FFmpeg during `run`.
+- `bitrate_kbps` 32–95 for MP3 is applied as asked; the item `message` names the rate written for MP3 and Opus.
+- A video item whose output is clearly shorter than its source fails with `conversion_failed`.
+- Image identity is by content for SVG: SVG text named `.png` converts as SVG, and a raster file named `.svg` converts as its real format.
+
 ## 0.1.2
 
 - M4A and AAC output for audio files (#9): rename `song.mp3` to `song.m4a`. Encoded with FFmpeg's AAC encoder at 192 kbps, or stream-copied when the source is already AAC; needs FFmpeg like video does.

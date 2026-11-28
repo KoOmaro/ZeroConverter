@@ -236,6 +236,11 @@ const GeneralSection: React.FC = () => {
               <span className="min-w-0 flex-1 truncate text-text-secondary" title={folder.path} dir="ltr" style={{ textAlign: "start" }}>
                 {folder.path}
               </span>
+              {rename.enabled && folder.watching === false && (
+                <span className="shrink-0 text-[11px] text-warning" title={t("settings.notWatchedTitle")}>
+                  {t("settings.notWatched")}
+                </span>
+              )}
               {folder.builtin ? (
                 <span className="shrink-0 text-[11px] text-text-tertiary">{t("settings.builtIn")}</span>
               ) : (

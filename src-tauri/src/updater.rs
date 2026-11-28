@@ -24,6 +24,45 @@ impl Pending {
     }
 }
 
+/// Stores the result of a check: a found update replaces the waiting one, and
+/// "no update" clears it, so a withdrawn release is not offered or installed
+/// from a stale copy. Returns what was waiting before.
+fn apply_check<T>(slot: &mut Option<T>, found: Option<T>) -> Option<T> {
+    std::mem::replace(slot, found)
+}
+
+/// Lets one install run at a time; released when dropped (also on an error).
+struct InstallGuard<'a>(&'a AtomicBool);
+
+impl<'a> InstallGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Option<Self> {
+        (!flag.swap(true, Ordering::SeqCst)).then_some(Self(flag))
+    }
+}
+
+impl Drop for InstallGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+/// How long the installer download may take. A download that stalls (the
+/// plugin has no timeout of its own) would otherwise hold the install guard,
+/// and every later try would hear "already being installed", until restart.
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(20 * 60);
+
+/// `work`, given up after `limit` with a message that says what to do.
+async fn within<F: std::future::Future>(limit: Duration, work: F) -> Result<F::Output, String> {
+    tokio::time::timeout(limit, work).await.map_err(|_| {
+        format!(
+            "The download did not finish in {} minutes. Check the connection and try again.",
+            limit.as_secs() / 60
+        )
+    })
+}
+
 /// Starts the background check when the setting is on. Debug builds never check.
 pub fn start(app: &AppHandle) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -59,14 +98,15 @@ pub async fn check(app: &AppHandle, announce: bool) -> Result<Option<String>, St
         .check()
         .await
         .map_err(|e| e.to_string())?;
-    let Some(update) = update else {
+    let version = update.as_ref().map(|u| u.version.clone());
+    let mut previous = None;
+    if let Ok(mut slot) = app.state::<Pending>().0.lock() {
+        previous = apply_check(&mut slot, update);
+    }
+    let Some(version) = version else {
         return Ok(None);
     };
-    let version = update.version.clone();
-    let already_known = app.state::<Pending>().version().as_deref() == Some(version.as_str());
-    if let Ok(mut slot) = app.state::<Pending>().0.lock() {
-        *slot = Some(update);
-    }
+    let already_known = previous.as_ref().map(|u| u.version.as_str()) == Some(version.as_str());
     if announce && !already_known {
         crate::receipt::show(
             app,
@@ -84,6 +124,9 @@ pub async fn check(app: &AppHandle, announce: bool) -> Result<Option<String>, St
 /// run it. The installer closes the app, updates it and starts it again.
 /// A failed download keeps the update waiting, so "Try again" really does.
 pub async fn download_and_install(app: &AppHandle) -> Result<(), String> {
+    let Some(_guard) = InstallGuard::acquire(&INSTALLING) else {
+        return Err("An update is already being installed.".into());
+    };
     let update = app
         .state::<Pending>()
         .0
@@ -93,9 +136,10 @@ pub async fn download_and_install(app: &AppHandle) -> Result<(), String> {
     let Some(update) = update else {
         return Err("No update is waiting. Check for updates again.".into());
     };
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
+    // Only the download is bounded: once the app starts closing for the
+    // installer, that must run to its end (or resume the app).
+    let bytes = within(DOWNLOAD_LIMIT, update.download(|_, _| {}, || {}))
+        .await?
         .map_err(|e| e.to_string())?;
     // The installer closes the app: let a file swap under way finish first.
     let rc = crate::rename_convert::state(app);
@@ -108,4 +152,56 @@ pub async fn download_and_install(app: &AppHandle) -> Result<(), String> {
         rc.resume();
         e.to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn found_update_replaces_and_none_clears() {
+        let mut slot = None;
+        assert_eq!(apply_check(&mut slot, Some("0.1.3")), None);
+        assert_eq!(slot, Some("0.1.3"));
+        assert_eq!(apply_check(&mut slot, Some("0.1.4")), Some("0.1.3"));
+        assert_eq!(slot, Some("0.1.4"));
+        assert_eq!(apply_check(&mut slot, None), Some("0.1.4"));
+        assert_eq!(slot, None);
+    }
+
+    /// A download that never finishes ends at the limit, and the guard goes
+    /// with it: the next "Download and restart" is not refused forever.
+    #[tokio::test]
+    async fn a_stalled_download_times_out_and_releases_the_guard() {
+        let flag = AtomicBool::new(false);
+        let attempt = || async {
+            let Some(_guard) = InstallGuard::acquire(&flag) else {
+                return Err("busy".to_string());
+            };
+            within(
+                Duration::from_millis(20),
+                std::future::pending::<Result<(), String>>(),
+            )
+            .await?
+        };
+        let first = attempt().await.unwrap_err();
+        assert!(first.contains("did not finish"), "{first}");
+        assert!(!flag.load(Ordering::SeqCst), "the guard was released");
+        assert!(attempt().await.unwrap_err().contains("did not finish"));
+        // A download that finishes in time is passed through.
+        assert_eq!(
+            within(Duration::from_secs(5), async { Ok::<_, String>(7) }).await,
+            Ok(Ok(7))
+        );
+    }
+
+    #[test]
+    fn only_one_install_runs_and_the_guard_releases() {
+        let flag = AtomicBool::new(false);
+        let first = InstallGuard::acquire(&flag);
+        assert!(first.is_some());
+        assert!(InstallGuard::acquire(&flag).is_none());
+        drop(first);
+        assert!(InstallGuard::acquire(&flag).is_some());
+    }
 }

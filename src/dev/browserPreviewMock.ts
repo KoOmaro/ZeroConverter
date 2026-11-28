@@ -15,7 +15,9 @@ const imageDescriptors = [
   rw("dds"), rw("ktx2"), ro("exr"), ro("hdr"), ro("svg"), ro("gif"), ro("psd"), ro("jxl"),
   wo("pdf"), wo("avif"),
 ];
-const audioDescriptors = [rw("wav"), rw("mp3"), rw("flac"), rw("aiff"), rw("opus"), ro("ogg"), rw("aac"), rw("m4a")];
+// The engine marks the targets it writes through FFmpeg (`needs_ffmpeg`).
+const viaFfmpeg = (id: string) => ({ ...rw(id), needs_ffmpeg: true });
+const audioDescriptors = [rw("wav"), rw("mp3"), rw("flac"), rw("aiff"), rw("opus"), ro("ogg"), viaFfmpeg("aac"), viaFfmpeg("m4a")];
 
 const videoDescriptors = [
   rw("mp4"), rw("mkv"), rw("mov"), rw("webm"), ro("avi"),
@@ -150,8 +152,8 @@ export function installBrowserPreviewMock() {
           context_menu: true,
           keep_original: keepOriginal,
           folders: [
-            ...["Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music"].map((f) => ({ path: `C:\\Users\\artist\\${f}`, builtin: true })),
-            ...extraFolders.map((path) => ({ path, builtin: false })),
+            ...["Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music"].map((f) => ({ path: `C:\\Users\\artist\\${f}`, builtin: true, watching: true })),
+            ...extraFolders.map((path) => ({ path, builtin: false, watching: true })),
           ],
         };
       case "rename_convert_set_keep_original":
@@ -166,7 +168,7 @@ export function installBrowserPreviewMock() {
         extraFolders = extraFolders.filter((p) => p !== (args as { path: string }).path);
         return null;
       case "quick_job_info":
-        return { name: "holiday-photo.png", source: "png", target: "webp", family: "image", large_bytes: null, options: optionsFor("image", "webp") };
+        return { name: "holiday-photo.png", source: "png", target: "webp", family: "image", large_bytes: null, max_size: null, options: optionsFor("image", "webp") };
       case "plugin:window|is_maximized":
         return false;
       // "Choose files" adds a sample video, which walks through the FFmpeg card.

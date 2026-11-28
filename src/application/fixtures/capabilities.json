@@ -1,0 +1,2363 @@
+{
+  "families": [
+    {
+      "family": "image",
+      "descriptors": [
+        {
+          "id": "png",
+          "canonical_extension": "png",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "jpg",
+          "canonical_extension": "jpg",
+          "aliases": [
+            "jpeg"
+          ],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true
+            },
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "webp",
+          "canonical_extension": "webp",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "webp_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "lossless",
+                "lossy"
+              ],
+              "default": "lossless",
+              "scope": "format",
+              "quick": true,
+              "note": "lossy uses quality"
+            },
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "show_when": {
+                "key": "webp_mode",
+                "values": [
+                  "lossy"
+                ]
+              }
+            },
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "bmp",
+          "canonical_extension": "bmp",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "tiff",
+          "canonical_extension": "tiff",
+          "aliases": [
+            "tif"
+          ],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "gif",
+          "canonical_extension": "gif",
+          "aliases": [],
+          "can_read": true,
+          "can_write": false,
+          "options": [],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "avif",
+          "canonical_extension": "avif",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true
+            },
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "dds",
+          "canonical_extension": "dds",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "dds_format",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "bc7",
+                "bc3",
+                "bc1",
+                "bc4",
+                "bc5",
+                "bc2"
+              ],
+              "default": "bc7",
+              "scope": "format",
+              "quick": true
+            },
+            {
+              "key": "dds_mipmaps",
+              "type": "boolean",
+              "control": "toggle",
+              "default": false,
+              "scope": "format",
+              "quick": false
+            },
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "exr",
+          "canonical_extension": "exr",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "hdr",
+          "canonical_extension": "hdr",
+          "aliases": [
+            "rgbe"
+          ],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "jxl",
+          "canonical_extension": "jxl",
+          "aliases": [],
+          "can_read": true,
+          "can_write": false,
+          "options": [],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "ktx2",
+          "canonical_extension": "ktx2",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "psd",
+          "canonical_extension": "psd",
+          "aliases": [],
+          "can_read": true,
+          "can_write": false,
+          "options": [],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "qoi",
+          "canonical_extension": "qoi",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "tga",
+          "canonical_extension": "tga",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "ico",
+          "canonical_extension": "ico",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "svg",
+          "canonical_extension": "svg",
+          "aliases": [],
+          "can_read": true,
+          "can_write": false,
+          "options": [],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "pdf",
+          "canonical_extension": "pdf",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "resize_mode",
+              "type": "string",
+              "control": "choice",
+              "values": [
+                "none",
+                "max_width",
+                "max_height",
+                "fit_box"
+              ],
+              "default": "none",
+              "scope": "family",
+              "quick": false
+            },
+            {
+              "key": "resize_width",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_width",
+                  "fit_box"
+                ]
+              }
+            },
+            {
+              "key": "resize_height",
+              "type": "integer",
+              "control": "number",
+              "min": 1,
+              "max": 16384,
+              "presets": [],
+              "default": null,
+              "unit": "px",
+              "scope": "family",
+              "quick": false,
+              "show_when": {
+                "key": "resize_mode",
+                "values": [
+                  "max_height",
+                  "fit_box"
+                ]
+              }
+            }
+          ],
+          "needs_ffmpeg": false
+        }
+      ],
+      "routes": [
+        {
+          "input": "png",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "jpg",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "webp",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "bmp",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "tiff",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "gif",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "dds",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "exr",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "hdr",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "jxl",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "ktx2",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "psd",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "qoi",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "tga",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "ico",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "pdf"
+          ]
+        },
+        {
+          "input": "svg",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "audio",
+      "descriptors": [
+        {
+          "id": "wav",
+          "canonical_extension": "wav",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "mp3",
+          "canonical_extension": "mp3",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": 320,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true,
+              "note": "MP3 is written at the nearest standard rate at or below the one asked for, at most 320 kbps; the result names the rate"
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "flac",
+          "canonical_extension": "flac",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "ogg",
+          "canonical_extension": "ogg",
+          "aliases": [],
+          "can_read": true,
+          "can_write": false,
+          "options": [],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "aiff",
+          "canonical_extension": "aiff",
+          "aliases": [
+            "aif"
+          ],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "opus",
+          "canonical_extension": "opus",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                64,
+                96,
+                128,
+                192
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true,
+              "note": "Opus is written at most at 256 kbps; the result names the rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "aac",
+          "canonical_extension": "aac",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                8000,
+                11025,
+                12000,
+                16000,
+                22050,
+                24000,
+                32000,
+                44100,
+                48000,
+                64000,
+                88200,
+                96000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "m4a",
+          "canonical_extension": "m4a",
+          "aliases": [
+            "m4b"
+          ],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                8000,
+                11025,
+                12000,
+                16000,
+                22050,
+                24000,
+                32000,
+                44100,
+                48000,
+                64000,
+                88200,
+                96000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        }
+      ],
+      "routes": [
+        {
+          "input": "wav",
+          "outputs": [
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "aac",
+            "m4a"
+          ]
+        },
+        {
+          "input": "mp3",
+          "outputs": [
+            "wav",
+            "flac",
+            "aiff",
+            "opus",
+            "aac",
+            "m4a"
+          ]
+        },
+        {
+          "input": "flac",
+          "outputs": [
+            "wav",
+            "mp3",
+            "aiff",
+            "opus",
+            "aac",
+            "m4a"
+          ]
+        },
+        {
+          "input": "ogg",
+          "outputs": [
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "aac",
+            "m4a"
+          ]
+        },
+        {
+          "input": "aiff",
+          "outputs": [
+            "wav",
+            "mp3",
+            "flac",
+            "opus",
+            "aac",
+            "m4a"
+          ]
+        },
+        {
+          "input": "opus",
+          "outputs": [
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "aac",
+            "m4a"
+          ]
+        },
+        {
+          "input": "aac",
+          "outputs": [
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "m4a"
+          ]
+        },
+        {
+          "input": "m4a",
+          "outputs": [
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "aac"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "video",
+      "descriptors": [
+        {
+          "id": "mp4",
+          "canonical_extension": "mp4",
+          "aliases": [
+            "m4v"
+          ],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "mkv",
+          "canonical_extension": "mkv",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "mov",
+          "canonical_extension": "mov",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "webm",
+          "canonical_extension": "webm",
+          "aliases": [],
+          "can_read": true,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "avi",
+          "canonical_extension": "avi",
+          "aliases": [],
+          "can_read": true,
+          "can_write": false,
+          "options": [],
+          "needs_ffmpeg": false
+        },
+        {
+          "id": "gif",
+          "canonical_extension": "gif",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "wav",
+          "canonical_extension": "wav",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "mp3",
+          "canonical_extension": "mp3",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": 320,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true,
+              "note": "MP3 is written at the nearest standard rate at or below the one asked for, at most 320 kbps; the result names the rate"
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "flac",
+          "canonical_extension": "flac",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "aiff",
+          "canonical_extension": "aiff",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "opus",
+          "canonical_extension": "opus",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                64,
+                96,
+                128,
+                192
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true,
+              "note": "Opus is written at most at 256 kbps; the result names the rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "m4a",
+          "canonical_extension": "m4a",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                8000,
+                11025,
+                12000,
+                16000,
+                22050,
+                24000,
+                32000,
+                44100,
+                48000,
+                64000,
+                88200,
+                96000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "aac",
+          "canonical_extension": "aac",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                8000,
+                11025,
+                12000,
+                16000,
+                22050,
+                24000,
+                32000,
+                44100,
+                48000,
+                64000,
+                88200,
+                96000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        }
+      ],
+      "routes": [
+        {
+          "input": "mp4",
+          "outputs": [
+            "mkv",
+            "mov",
+            "webm",
+            "gif",
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "m4a",
+            "aac"
+          ]
+        },
+        {
+          "input": "mkv",
+          "outputs": [
+            "mp4",
+            "mov",
+            "webm",
+            "gif",
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "m4a",
+            "aac"
+          ]
+        },
+        {
+          "input": "mov",
+          "outputs": [
+            "mp4",
+            "mkv",
+            "webm",
+            "gif",
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "m4a",
+            "aac"
+          ]
+        },
+        {
+          "input": "webm",
+          "outputs": [
+            "mp4",
+            "mkv",
+            "mov",
+            "gif",
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "m4a",
+            "aac"
+          ]
+        },
+        {
+          "input": "avi",
+          "outputs": [
+            "mp4",
+            "mkv",
+            "mov",
+            "webm",
+            "gif",
+            "wav",
+            "mp3",
+            "flac",
+            "aiff",
+            "opus",
+            "m4a",
+            "aac"
+          ]
+        }
+      ]
+    }
+  ]
+}

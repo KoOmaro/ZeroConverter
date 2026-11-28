@@ -35,6 +35,16 @@ pub static SPECIAL_FORMATS: &[FormatDescriptor] = &[
     },
 ];
 
+/// Whether a readable format may be converted to a writable one: the one
+/// rule behind both `capabilities` and `validate`, so the engine never
+/// advertises a route it then refuses. Takes canonical format ids.
+/// - SVG to PDF: the vector-to-PDF contract is not specified yet.
+/// - ICO to ICO: the decoder keeps only the largest frame, so a multi-size
+///   icon would be flattened to one.
+pub(crate) fn route_allowed(input_id: &str, output_id: &str) -> bool {
+    !matches!((input_id, output_id), ("svg", "pdf") | ("ico", "ico"))
+}
+
 pub struct ImageConverterHandler;
 
 impl ConverterHandler for ImageConverterHandler {
@@ -60,20 +70,17 @@ impl ConverterHandler for ImageConverterHandler {
             .filter(|d| d.can_write)
             .collect();
 
-        // All readable raster formats (built-ins and registered modules) can
-        // produce PDF pages; SVG remains deliberately out of scope.
+        // Every readable format to every writable one, minus the routes
+        // `route_allowed` refuses (SVG to PDF, ICO to ICO).
         readable
             .iter()
-            .map(|input| {
-                let supports_pdf = input.id != "svg";
-                ConversionCapability {
-                    input: InputFormat(input.id.to_string()),
-                    outputs: writable
-                        .iter()
-                        .filter(|o| o.id != "pdf" || supports_pdf)
-                        .map(|o| OutputFormat(o.id.to_string()))
-                        .collect(),
-                }
+            .map(|input| ConversionCapability {
+                input: InputFormat(input.id.to_string()),
+                outputs: writable
+                    .iter()
+                    .filter(|o| route_allowed(input.id, o.id))
+                    .map(|o| OutputFormat(o.id.to_string()))
+                    .collect(),
             })
             .collect()
     }
@@ -222,6 +229,79 @@ mod tests {
                 input_id
             );
         }
+    }
+
+    /// A small real file of each readable format, written by the format's
+    /// own encoder where it has one.
+    fn sample_input(dir: &Path, format: &str) -> std::path::PathBuf {
+        let path = dir.join(format!("in.{format}"));
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(8, 8, |x, y| {
+            image::Rgba([(x * 30) as u8, (y * 30) as u8, 90, 255])
+        }));
+        let bytes = match format {
+            "svg" => br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#.to_vec(),
+            "jxl" => formats::jxl::tests::JXL_FIXTURE.to_vec(),
+            "gif" => {
+                let mut out = std::io::Cursor::new(Vec::new());
+                img.write_to(&mut out, image::ImageFormat::Gif).unwrap();
+                out.into_inner()
+            }
+            "psd" => {
+                let mut psd = b"8BPS\0\x01\0\0\0\0\0\0\0\x03".to_vec();
+                psd.extend_from_slice(&8u32.to_be_bytes());
+                psd.extend_from_slice(&8u32.to_be_bytes());
+                psd.extend_from_slice(&[0, 8, 0, 3]);
+                psd.extend_from_slice(&[0; 14]);
+                psd.extend_from_slice(&[128; 3 * 64]);
+                psd
+            }
+            _ => {
+                let module = formats::find(format).unwrap_or_else(|| panic!("{format}"));
+                let encode = module
+                    .encode
+                    .unwrap_or_else(|| panic!("{format}: no sample for a read-only format"));
+                encode(&img, &options::ImageOptions::default()).unwrap()
+            }
+        };
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// The engine never advertises a route it then refuses: every route in
+    /// `capabilities` validates for a real file with default options.
+    #[test]
+    fn every_advertised_image_route_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = ImageConverterHandler;
+        for route in handler.capabilities() {
+            let input = sample_input(dir.path(), &route.input.0);
+            assert_eq!(handler.probe(&input).unwrap().0, route.input.0);
+            for output in &route.outputs {
+                let request = crate::test_utils::make_request(
+                    crate::conversion::types::AssetFamily::Image,
+                    &input,
+                    &dir.path().join(format!("out.{}", output.0)),
+                    &output.0,
+                    None,
+                );
+                if let Err(e) = handler.validate(&request) {
+                    panic!(
+                        "{} -> {} is advertised but refused: {e}",
+                        route.input.0, output.0
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn same_format_ico_is_not_advertised() {
+        let caps = ImageConverterHandler.capabilities();
+        let ico = caps.iter().find(|c| c.input.0 == "ico").expect("ICO input");
+        assert!(!ico.outputs.iter().any(|o| o.0 == "ico"));
+        assert!(ico.outputs.iter().any(|o| o.0 == "png"));
+        assert!(!route_allowed("ico", "ico") && !route_allowed("svg", "pdf"));
+        assert!(route_allowed("png", "ico") && route_allowed("ico", "pdf"));
     }
 
     #[test]

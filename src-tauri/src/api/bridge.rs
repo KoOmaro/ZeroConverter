@@ -52,6 +52,7 @@ pub fn build_capabilities_dto(
                     can_read: d.can_read,
                     can_write: d.can_write,
                     options: handler.output_options(d.id),
+                    needs_ffmpeg: handler.needs_ffmpeg(d.id),
                 })
                 .collect();
 
@@ -589,6 +590,31 @@ mod tests {
 
     // Purge test removed to avoid state mock complexity.
 
+    /// The queue asks for FFmpeg before the first job that needs it, audio
+    /// included: the descriptor says so, from the engine's own answer.
+    #[test]
+    fn capabilities_say_which_targets_need_ffmpeg() {
+        let registry = crate::core::conversion::registry::ConverterRegistry::standard();
+        let res = build_capabilities_dto(&registry);
+        let needs = |family: &str, id: &str| {
+            res.families
+                .iter()
+                .find(|f| f.family == family)
+                .and_then(|f| f.descriptors.iter().find(|d| d.id == id))
+                .unwrap_or_else(|| panic!("{family}/{id}"))
+                .needs_ffmpeg
+        };
+        assert!(needs("audio", "m4a"));
+        assert!(needs("audio", "aac"));
+        assert!(!needs("audio", "flac"));
+        assert!(!needs("audio", "wav"));
+        assert!(!needs("audio", "ogg"), "read only");
+        assert!(!needs("image", "png"));
+        assert!(needs("video", "mp4"));
+        assert!(needs("video", "gif"));
+        assert!(!needs("video", "avi"), "read only");
+    }
+
     #[test]
     fn get_app_capabilities_returns_correct_shape() {
         let mut registry = crate::core::conversion::registry::ConverterRegistry::new();
@@ -736,6 +762,38 @@ mod tests {
         assert!(
             !image_family.routes.iter().any(|r| r.input == "jpeg"),
             "Aliases shouldn't be root routes if core doesn't emit them"
+        );
+    }
+
+    /// The frontend's contract tests (`src/application/capabilitiesContract.test.mjs`)
+    /// run on this exact JSON, so a change to formats, routes or options that the
+    /// UI cannot handle fails `npm run test:ui`, not a user. Regenerate with
+    /// `ZC_UPDATE_FIXTURES=1 cargo test -p zero-converter capabilities_fixture`.
+    #[test]
+    fn capabilities_fixture_matches_the_engine() {
+        let registry = crate::core::conversion::registry::ConverterRegistry::standard();
+        let mut json = serde_json::to_string_pretty(&build_capabilities_dto(&registry))
+            .expect("capabilities serialise");
+        json.push('\n');
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/application/fixtures/capabilities.json");
+
+        if std::env::var_os("ZC_UPDATE_FIXTURES").is_some() {
+            std::fs::create_dir_all(fixture.parent().expect("fixture folder"))
+                .expect("create fixture folder");
+            std::fs::write(&fixture, &json).expect("write fixture");
+            return;
+        }
+
+        let on_disk = std::fs::read_to_string(&fixture)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        assert!(
+            on_disk == json,
+            "{} is out of date with the engine's capabilities. Run \
+             `ZC_UPDATE_FIXTURES=1 cargo test -p zero-converter capabilities_fixture` \
+             and commit the result.",
+            fixture.display()
         );
     }
 

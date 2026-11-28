@@ -101,7 +101,9 @@
     },
     "max_height": {
       "label": "해상도"
-    }
+    },
+    "invalidInteger": "정수를 입력하세요.",
+    "invalidRange": "{{min}}에서 {{max}} 사이의 정수를 입력하세요."
   },
   "picker": {
     "optionLabel": "출력 형식 {{format}}",
@@ -115,7 +117,8 @@
     "pickFormat": "출력 형식을 선택하세요.",
     "cannotConvert": "{{name}} 파일은 {{format}}(으)로 변환할 수 없습니다. 다른 형식을 고르거나 파일을 제거하세요.",
     "nothingReadable": "읽을 수 있는 파일이 없습니다. 이미지, 텍스처, HDR 또는 오디오를 추가하세요.",
-    "skipped_other": "파일 {{count}}개를 읽을 수 없어 건너뜁니다."
+    "skipped_other": "파일 {{count}}개를 읽을 수 없어 건너뜁니다.",
+    "fixOption": "사용할 수 없는 값이 있는 옵션이 있습니다. 수정하면 변환할 수 있습니다."
   },
   "queue": {
     "title": "대기열",
@@ -239,7 +242,9 @@
     "unpacking": "FFmpeg 압축 푸는 중",
     "compareChecksum": "체크섬 비교 중",
     "progressOf": "{{done}} / {{total}}",
-    "filesOf": "파일 {{done}} / {{total}}개"
+    "filesOf": "파일 {{done}} / {{total}}개",
+    "formatNeedsTitle": "{{format}}에는 FFmpeg가 필요합니다",
+    "formatNeedsBody": "ZeroConverter는 FFmpeg로 {{format}} 파일을 만듭니다. FFmpeg는 {{host}}에서 한 번만({{size}}) 내려받아 고정된 체크섬으로 확인한 뒤 앱의 데이터 폴더에 보관합니다. 그 밖의 기능은 계속 오프라인으로 작동합니다."
   },
   "quick": {
     "gone": "이 변환은 더 이상 대기 중이 아닙니다.",
@@ -247,7 +252,8 @@
     "longestSide": "긴 변",
     "original": "원본 유지",
     "cancel": "취소",
-    "convert": "변환"
+    "convert": "변환",
+    "loading": "옵션을 불러오는 중…"
   },
   "settings": {
     "title": "설정",
@@ -319,7 +325,9 @@
     "updateCheck": "지금 확인",
     "updateDownloading": "다운로드 중…",
     "updateRetry": "다시 시도",
-    "updateInstall": "다운로드 후 다시 시작"
+    "updateInstall": "다운로드 후 다시 시작",
+    "notWatched": "지금은 감시하지 않음",
+    "notWatchedTitle": "이 폴더는 지금 감시할 수 없습니다. 없거나, 연결되지 않은 드라이브에 있거나, 네트워크에서 연결할 수 없을 수 있습니다. 다시 연결될 때까지 그곳의 이름 바꾸기는 변환되지 않으며, ZeroConverter는 계속 다시 시도합니다."
   },
   "sound": {
     "silver": "실버",
@@ -402,7 +410,37 @@
       "folderStopped": "이름을 바꾸면 변환 기능이 꺼져서 그대로 둔 파일: {{count}}개.",
       "folderNoFfmpeg": "FFmpeg가 필요해서 그대로 둔 파일: {{count}}개. 열린 창에서 내려받은 뒤 폴더 이름을 다시 바꾸세요.",
       "folderLarge": "100 MB가 넘어 건너뛴 파일: {{count}}개. 하나씩 이름을 바꾸세요.",
-      "folderTaken": "새 이름의 파일이 이미 있어 건너뛴 파일: {{count}}개."
+      "folderTaken": "새 이름의 파일이 이미 있어 건너뛴 파일: {{count}}개.",
+      "queueFullTitle": "한 번에 파일이 너무 많습니다",
+      "queueFullBody": "변환하지 않고 이름을 되돌린 파일: {{count}}개. 더 작은 묶음으로 다시 이름을 바꾸세요.",
+      "burstDoneTitle": "파일 {{count}}개를 더 변환했습니다",
+      "burstDoneBody": "함께 이름을 바꾼 파일이 새 이름으로 준비되었습니다.",
+      "folderOptionsTitle": "옵션 창은 파일 하나에만 쓸 수 있습니다",
+      "folderOptionsBody": "{{name}}의 이름을 되돌렸고 아무것도 변환하지 않았습니다. 기본 설정으로 변환하려면 이름을 {{plain}}(으)로 바꾸세요."
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "이 이미지는 {{width}}×{{height}} px입니다. ICO는 최대 {{maxWidth}}×{{maxHeight}} px까지 지원합니다. 크기를 줄이거나 다른 형식을 선택하세요."
+  },
+  "failure": {
+    "advice": {
+      "Io": "파일 또는 폴더를 읽거나 쓸 수 없었습니다. 파일이 아직 있는지, 폴더에 쓸 수 있는지 확인하세요.",
+      "Format": "이 파일을 인식할 수 없습니다. 손상되었거나 앱이 읽을 수 없는 형식일 수 있습니다.",
+      "Decode": "변환을 끝내지 못했습니다. 파일이 손상되었을 수 있으며, 아무것도 저장되지 않았습니다.",
+      "Validation": "이 변환은 시작하기 전에 거부되었습니다. 이 형식의 옵션을 확인하고 다시 시도하세요.",
+      "Internal": "앱 내부에서 문제가 발생했습니다. 다시 시도하고, 계속되면 아래 세부 정보와 함께 알려 주세요."
+    },
+    "kind": {
+      "Io": "파일 읽기 또는 쓰기",
+      "Format": "파일을 인식할 수 없음",
+      "Decode": "변환",
+      "Validation": "옵션 또는 변환 경로 거부",
+      "Internal": "내부"
+    },
+    "stage": {
+      "Validate": "요청 확인",
+      "Plan": "준비",
+      "Execute": "변환"
     }
   }
 }

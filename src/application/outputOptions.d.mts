@@ -32,4 +32,22 @@ export function requestOptions(
   family: string,
   target: string
 ): Record<string, OptionValue>;
+export type NumberDraft = { value: number | null; error?: undefined } | { error: "integer" | "range"; value?: undefined };
+export function parseNumberDraft(spec: OptionSpecDto, text: string, badInput?: boolean): NumberDraft;
+/** A typed number that cannot be sent: the text as typed and why. */
+export type DraftError = { text: string; error: "integer" | "range" };
+export function draftKey(family: string, target: string, spec: OptionSpecDto): string;
+export function liveDrafts(
+  drafts: ReadonlyMap<string, DraftError>,
+  sections: ReadonlyArray<{ family: string; target: string; specs: OptionSpecDto[] }>,
+  values: OptionValues
+): ReadonlyMap<string, DraftError>;
+export function quickRequest(
+  info: { family: string; target: string; options: OptionSpecDto[] },
+  values: OptionValues,
+  maxSideText: string,
+  badInput?: boolean
+):
+  | { ok: true; options: Record<string, OptionValue> }
+  | { ok: false; error: "integer" | "range"; min?: number; max?: number };
 export function migrateLegacySettings(saved: unknown): OptionValues;

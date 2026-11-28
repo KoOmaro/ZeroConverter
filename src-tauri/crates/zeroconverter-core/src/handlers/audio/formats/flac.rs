@@ -27,7 +27,9 @@ pub fn encode(
     options: &AudioOptions,
 ) -> Result<ConversionResult, AppError> {
     let spec = shape::inspect_with(input, options)?;
-    let bits = pcm::lossless_bits(input);
+    let depth = pcm::lossless_depth(input);
+    let bits = depth.bits;
+    let mut clipped = 0u64;
     write_atomically(output, options, |temporary| {
         let file = std::fs::File::create(temporary).map_err(|e| AppError::Io(e.to_string()))?;
         let mut writer = flac_codec::encode::FlacSampleWriter::new(
@@ -45,6 +47,7 @@ pub fn encode(
                     "Source audio specification changed".into(),
                 ));
             }
+            clipped += pcm::count_clipped(samples);
             let pcm_i32: Vec<i32> = samples.iter().map(|&s| pcm::to_int(s, bits)).collect();
             writer
                 .write(&pcm_i32)
@@ -56,6 +59,11 @@ pub fn encode(
     })?;
     Ok(success_result(
         output,
-        &format!("Successfully encoded to FLAC ({bits}-bit lossless)"),
+        &pcm::lossless_message(
+            "FLAC",
+            format!("Successfully encoded to FLAC ({bits}-bit lossless)"),
+            depth,
+            clipped,
+        ),
     ))
 }

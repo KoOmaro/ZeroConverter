@@ -105,7 +105,9 @@
     },
     "max_height": {
       "label": "Résolution"
-    }
+    },
+    "invalidInteger": "Saisissez un nombre entier.",
+    "invalidRange": "Saisissez un nombre entier entre {{min}} et {{max}}."
   },
   "picker": {
     "optionLabel": "Format de sortie {{format}}",
@@ -121,7 +123,8 @@
     "nothingReadable": "Aucun de ces fichiers n'est lisible. Ajoutez des images, des textures, du HDR ou de l'audio.",
     "skipped_one": "{{count}} fichier est illisible et sera ignoré.",
     "skipped_many": "{{count}} de fichiers sont illisibles et seront ignorés.",
-    "skipped_other": "{{count}} fichiers sont illisibles et seront ignorés."
+    "skipped_other": "{{count}} fichiers sont illisibles et seront ignorés.",
+    "fixOption": "Une option a une valeur inutilisable. Corrigez-la pour convertir."
   },
   "queue": {
     "title": "File d'attente",
@@ -249,7 +252,9 @@
     "unpacking": "Décompression de FFmpeg",
     "compareChecksum": "Comparaison de la somme de contrôle",
     "progressOf": "{{done}} sur {{total}}",
-    "filesOf": "{{done}} fichiers sur {{total}}"
+    "filesOf": "{{done}} fichiers sur {{total}}",
+    "formatNeedsTitle": "{{format}} nécessite FFmpeg",
+    "formatNeedsBody": "ZeroConverter écrit le {{format}} avec FFmpeg, téléchargé une seule fois ({{size}}) depuis {{host}}, vérifié par une somme de contrôle fixe et conservé dans le dossier de données de l'application. Tout le reste continue de fonctionner hors ligne."
   },
   "quick": {
     "gone": "Cette conversion n'est plus en attente.",
@@ -257,7 +262,8 @@
     "longestSide": "Plus grand côté",
     "original": "Original",
     "cancel": "Annuler",
-    "convert": "Convertir"
+    "convert": "Convertir",
+    "loading": "Chargement des options…"
   },
   "settings": {
     "title": "Paramètres",
@@ -329,7 +335,9 @@
     "updateCheck": "Vérifier maintenant",
     "updateDownloading": "Téléchargement…",
     "updateRetry": "Réessayer",
-    "updateInstall": "Télécharger et redémarrer"
+    "updateInstall": "Télécharger et redémarrer",
+    "notWatched": "Non surveillé pour l'instant",
+    "notWatchedTitle": "Ce dossier ne peut pas être surveillé pour l'instant : il manque peut-être, se trouve sur un lecteur non connecté ou est injoignable sur le réseau. Les renommages n'y sont pas convertis tant qu'il n'est pas revenu ; ZeroConverter continue d'essayer."
   },
   "sound": {
     "silver": "Argent",
@@ -420,7 +428,37 @@
       "folderStopped": "Laissés tels quels car la conversion au renommage a été désactivée : {{count}}.",
       "folderNoFfmpeg": "Laissés tels quels car ils nécessitent FFmpeg : {{count}}. Téléchargez-le dans la fenêtre qui s'est ouverte, puis renommez de nouveau le dossier.",
       "folderLarge": "Ignorés car supérieurs à 100 MB : {{count}}. Renommez-les un par un.",
-      "folderTaken": "Ignorés car un fichier portant le nouveau nom existe déjà : {{count}}."
+      "folderTaken": "Ignorés car un fichier portant le nouveau nom existe déjà : {{count}}.",
+      "queueFullTitle": "Trop de fichiers à la fois",
+      "queueFullBody": "Noms rétablis sans conversion : {{count}}. Renommez-les à nouveau par petits groupes.",
+      "burstDoneTitle": "{{count}} fichiers de plus convertis",
+      "burstDoneBody": "Les fichiers renommés en même temps sont prêts sous leurs nouveaux noms.",
+      "folderOptionsTitle": "La fenêtre d'options est réservée aux fichiers seuls",
+      "folderOptionsBody": "{{name}} a retrouvé son nom ; rien n'a été converti. Renommez-le en {{plain}} pour convertir avec les réglages standard."
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "Cette image mesure {{width}}×{{height}} px. L'ICO accepte jusqu'à {{maxWidth}}×{{maxHeight}} px : réduisez-la ou choisissez un autre format."
+  },
+  "failure": {
+    "advice": {
+      "Io": "Le fichier ou le dossier n'a pas pu être lu ou écrit. Vérifiez que le fichier est toujours là et que le dossier est accessible en écriture.",
+      "Format": "Ce fichier n'a pas été reconnu. Il est peut-être endommagé ou dans un format que l'application ne sait pas lire.",
+      "Decode": "La conversion n'a pas abouti. Le fichier est peut-être endommagé ; rien n'a été enregistré.",
+      "Validation": "Cette conversion a été refusée avant de commencer. Vérifiez les options de ce format et réessayez.",
+      "Internal": "Un problème est survenu dans l'application. Réessayez ; si cela se reproduit, signalez-le avec les détails ci-dessous."
+    },
+    "kind": {
+      "Io": "Lecture ou écriture de fichiers",
+      "Format": "Fichier non reconnu",
+      "Decode": "Conversion",
+      "Validation": "Options ou conversion refusées",
+      "Internal": "Interne"
+    },
+    "stage": {
+      "Validate": "Vérification de la demande",
+      "Plan": "Préparation",
+      "Execute": "Conversion"
     }
   }
 }

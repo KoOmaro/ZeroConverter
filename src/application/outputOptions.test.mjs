@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  isAllowed, isVisible, migrateLegacySettings, optionSpecsFor, requestOptions, valueOf, withValue,
+  draftKey, isAllowed, isVisible, liveDrafts, migrateLegacySettings, optionSpecsFor, parseNumberDraft, quickRequest, requestOptions, valueOf, withValue,
 } from "./outputOptions.mjs";
 
 // Shaped like get_app_capabilities; the option specs are the engine's.
@@ -87,4 +87,57 @@ test("settings from 0.1.x become option values", () => {
   // Already migrated: kept as is.
   const current = { image: { resize_mode: "max_width" } };
   assert.equal(migrateLegacySettings({ optionValues: current }), current);
+});
+
+test("typed numbers are drafts until they are whole and in bounds", () => {
+  assert.deepEqual(parseNumberDraft(resizeWidth, ""), { value: null });
+  assert.deepEqual(parseNumberDraft(resizeWidth, "  "), { value: null });
+  assert.deepEqual(parseNumberDraft(resizeWidth, "1"), { value: 1 });
+  assert.deepEqual(parseNumberDraft(resizeWidth, "16384"), { value: 16384 });
+  assert.deepEqual(parseNumberDraft(resizeWidth, " 800 "), { value: 800 });
+  for (const text of ["-1", "0", "16385"]) assert.deepEqual(parseNumberDraft(resizeWidth, text), { error: "range" }, text);
+  for (const text of ["1.5", "1e3", "abc", "12px"]) assert.deepEqual(parseNumberDraft(resizeWidth, text), { error: "integer" }, text);
+  // What a number field reports for text it cannot read: an empty value and badInput.
+  assert.deepEqual(parseNumberDraft(resizeWidth, "", true), { error: "integer" });
+});
+
+const quickInfo = { family: "image", target: "jpg", options: [quality, resizeMode, resizeWidth] };
+
+test("the + window sends its longest side as a fit-inside box, or no resize when empty", () => {
+  assert.deepEqual(quickRequest(quickInfo, {}, "512"), {
+    ok: true,
+    options: { quality: 90, resize_mode: "fit_box", resize_width: 512, resize_height: 512 },
+  });
+  assert.deepEqual(quickRequest(quickInfo, {}, ""), {
+    ok: true,
+    options: { quality: 90, resize_mode: "none", resize_width: null, resize_height: null },
+  });
+});
+
+test("the + window refuses a longest side it cannot send instead of converting at full size", () => {
+  // Before: -1, 0 and unreadable text all became "no resize" without a word.
+  assert.deepEqual(quickRequest(quickInfo, {}, "-1"), { ok: false, error: "range", min: 1, max: 16384 });
+  assert.deepEqual(quickRequest(quickInfo, {}, "0"), { ok: false, error: "range", min: 1, max: 16384 });
+  assert.deepEqual(quickRequest(quickInfo, {}, "", true), { ok: false, error: "integer", min: 1, max: 16384 });
+  // An @N past the engine's maximum, prefilled from the name, is shown as invalid too.
+  assert.deepEqual(quickRequest(quickInfo, {}, "20000"), { ok: false, error: "range", min: 1, max: 16384 });
+});
+
+test("a target with no resize ignores the longest side", () => {
+  const audio = { family: "audio", target: "mp3", options: [bitrate, channels] };
+  assert.deepEqual(quickRequest(audio, {}, "whatever"), { ok: true, options: { bitrate_kbps: 320 } });
+});
+
+test("a typed-number error stays until its option leaves the panel, not when the field unmounts", () => {
+  const png = { family: "image", target: "png", specs: [resizeMode, resizeWidth] };
+  const values = withValue({}, resizeMode, "image", "png", "max_width");
+  const key = draftKey("image", "png", resizeWidth);
+  const drafts = new Map([[key, { text: "20000", error: "range" }]]);
+  // Folding the rail unmounts the field; the panel's sections do not change.
+  assert.equal(liveDrafts(drafts, [png], values), drafts, "the error still blocks Convert");
+  assert.deepEqual(liveDrafts(drafts, [png], values).get(key), { text: "20000", error: "range" });
+  // The option hidden by its switch, or another target: the error goes.
+  assert.equal(liveDrafts(drafts, [png], withValue(values, resizeMode, "image", "png", "none")).size, 0);
+  assert.equal(liveDrafts(drafts, [{ family: "image", target: "jpg", specs: [quality, resizeMode, resizeWidth] }], values).size, 0);
+  assert.equal(liveDrafts(drafts, [], values).size, 0);
 });

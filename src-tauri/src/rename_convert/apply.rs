@@ -422,7 +422,8 @@ fn convert_then_swap(
             let mut map = options.0.clone();
             // The work folder is new and ours: the output lands there freely.
             map.insert("overwrite".into(), true.into());
-            // `@N` in the name wins over the window's resize choice.
+            // `@N` in the name, for renames without the `+` window (the window
+            // starts at `@N`, and what it sends replaces it: `confirmed_job`).
             if let Some(n) = job.max_size {
                 map.insert("resize_mode".into(), "fit_box".into());
                 map.insert("resize_width".into(), n.into());
@@ -451,11 +452,21 @@ fn convert_then_swap(
 
     // On the Desktop the new file would land in the first free slot; note
     // where the icon is now. Tests have no Desktop to ask.
-    let spot = if cfg!(test) || job.keep_original {
+    let spot = if cfg!(test)
+        || job.keep_original
+        || !super::desktop::on_desktop(&job.current, &super::watch::desktop_folders())
+    {
         None
     } else {
-        super::desktop::remember(&job.current)
+        let t = Instant::now();
+        let spot = super::desktop::remember(&job.current);
+        super::debug(&format!("desktop icon spot read in {:?}", t.elapsed()));
+        spot
     };
+    // Asking Explorer can take a while: Quit or "off" may have come since.
+    if stop() {
+        return Err(AppError::Cancelled);
+    }
     let started_swap = Instant::now();
     let replaced = || {
         AppError::Io(format!(
@@ -502,13 +513,9 @@ fn convert_then_swap(
     if let Err(e) = zero_fs::rename_no_replace(&output, &job.final_path) {
         let err = refused(&job.final_path, e);
         if backup != job.current {
-            if zero_fs::rename_no_replace(&backup, &job.current).is_err() {
+            if let Err(undo) = undo_backup(&backup, &job.current, identity) {
                 // Say where the original is when it cannot go back.
-                return Err(AppError::Io(format!(
-                    "{}; the original is now named {}",
-                    plain(&err),
-                    file_name(&backup)
-                )));
+                return Err(AppError::Io(format!("{}; {}", plain(&err), plain(&undo))));
             }
             *original_at = Some(job.current.clone());
         }
@@ -533,6 +540,20 @@ fn convert_then_swap(
         *original_at = None;
     }
     Ok(recycled)
+}
+
+/// After a refused swap, moves the original from `backup` back to the name
+/// the user typed, but only while `backup` still holds it: a file another
+/// program put there is never renamed. The error says where things are.
+fn undo_backup(backup: &Path, current: &Path, identity: Option<FileId>) -> Result<(), AppError> {
+    if !still_ours(backup, identity) {
+        return Err(AppError::Io(format!(
+            "{} was changed by another program, so it was left as it is",
+            file_name(backup)
+        )));
+    }
+    zero_fs::rename_no_replace(backup, current)
+        .map_err(|_| AppError::Io(format!("the original is now named {}", file_name(backup))))
 }
 
 fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
@@ -866,7 +887,9 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let stop = || {
             calls.set(calls.get() + 1);
-            calls.get() > 1 && meanwhile(&current)
+            // Only at the check right after converting, so `meanwhile`
+            // runs once.
+            calls.get() == 2 && meanwhile(&current)
         };
         let result = run_unless(&job, &registry(), &QuickOptions::default(), &stop);
         (result, current, before)
@@ -952,6 +975,37 @@ mod tests {
             .set_modified(when)
             .unwrap();
         assert!(!still_ours(&path, id));
+    }
+
+    /// The swap was refused and the original sits under its backup name,
+    /// but another program put a different file there meanwhile: the undo
+    /// renames nothing and says so.
+    #[test]
+    fn undo_never_renames_a_substitute() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("photo.png");
+        let current = dir.path().join("photo.webp");
+        std::fs::write(&backup, b"the original").unwrap();
+        let identity = file_id(&backup);
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::write(&backup, b"someone else's").unwrap();
+
+        let err = undo_backup(&backup, &current, identity).unwrap_err();
+        assert!(plain(&err).contains("photo.png"), "{err}");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"someone else's");
+        assert!(!current.exists());
+    }
+
+    #[test]
+    fn undo_moves_the_original_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("photo.png");
+        let current = dir.path().join("photo.webp");
+        std::fs::write(&backup, b"the original").unwrap();
+        let identity = file_id(&backup);
+        undo_backup(&backup, &current, identity).unwrap();
+        assert_eq!(std::fs::read(&current).unwrap(), b"the original");
+        assert!(!backup.exists());
     }
 
     #[test]

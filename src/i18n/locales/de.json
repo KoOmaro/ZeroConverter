@@ -103,7 +103,9 @@
     },
     "max_height": {
       "label": "Auflösung"
-    }
+    },
+    "invalidInteger": "Geben Sie eine ganze Zahl ein.",
+    "invalidRange": "Geben Sie eine ganze Zahl von {{min}} bis {{max}} ein."
   },
   "picker": {
     "optionLabel": "Ausgabeformat {{format}}",
@@ -118,7 +120,8 @@
     "cannotConvert": "{{name}} lässt sich nicht in {{format}} konvertieren. Wähle ein anderes Format oder entferne die Datei.",
     "nothingReadable": "Keine dieser Dateien lässt sich lesen. Füge Bilder, Texturen, HDR oder Audio hinzu.",
     "skipped_one": "{{count}} Datei lässt sich nicht lesen und wird übersprungen.",
-    "skipped_other": "{{count}} Dateien lassen sich nicht lesen und werden übersprungen."
+    "skipped_other": "{{count}} Dateien lassen sich nicht lesen und werden übersprungen.",
+    "fixOption": "Eine Option hat einen Wert, der nicht verwendet werden kann. Korrigieren Sie ihn, um zu konvertieren."
   },
   "queue": {
     "title": "Warteschlange",
@@ -244,7 +247,9 @@
     "unpacking": "FFmpeg wird entpackt",
     "compareChecksum": "Prüfsumme wird verglichen",
     "progressOf": "{{done}} von {{total}}",
-    "filesOf": "{{done}} von {{total}} Dateien"
+    "filesOf": "{{done}} von {{total}} Dateien",
+    "formatNeedsTitle": "Für {{format}} wird FFmpeg benötigt",
+    "formatNeedsBody": "ZeroConverter schreibt {{format}} mit FFmpeg. Es wird einmalig ({{size}}) von {{host}} geladen, mit einer festen Prüfsumme abgeglichen und im Datenordner der App gespeichert. Alles andere funktioniert weiterhin offline."
   },
   "quick": {
     "gone": "Diese Konvertierung wartet nicht mehr.",
@@ -252,7 +257,8 @@
     "longestSide": "Längste Seite",
     "original": "Original",
     "cancel": "Abbrechen",
-    "convert": "Konvertieren"
+    "convert": "Konvertieren",
+    "loading": "Optionen werden geladen…"
   },
   "settings": {
     "title": "Einstellungen",
@@ -324,7 +330,9 @@
     "updateCheck": "Jetzt prüfen",
     "updateDownloading": "Wird geladen…",
     "updateRetry": "Erneut versuchen",
-    "updateInstall": "Laden und neu starten"
+    "updateInstall": "Laden und neu starten",
+    "notWatched": "Wird gerade nicht überwacht",
+    "notWatchedTitle": "Dieser Ordner kann gerade nicht überwacht werden: Er fehlt vielleicht, liegt auf einem nicht verbundenen Laufwerk oder ist im Netzwerk nicht erreichbar. Umbenennungen dort werden erst wieder konvertiert, wenn er zurück ist; ZeroConverter versucht es weiter."
   },
   "sound": {
     "silver": "Silber",
@@ -411,7 +419,37 @@
       "folderStopped": "Unverändert, weil das Konvertieren beim Umbenennen ausgeschaltet wurde: {{count}}.",
       "folderNoFfmpeg": "Unverändert, weil FFmpeg nötig ist: {{count}}. Lade es im geöffneten Fenster herunter und benenne den Ordner dann erneut um.",
       "folderLarge": "Übersprungen, weil über 100 MB: {{count}}. Benenne sie einzeln um.",
-      "folderTaken": "Übersprungen, weil es schon eine Datei mit dem neuen Namen gibt: {{count}}."
+      "folderTaken": "Übersprungen, weil es schon eine Datei mit dem neuen Namen gibt: {{count}}.",
+      "queueFullTitle": "Zu viele Dateien auf einmal",
+      "queueFullBody": "Ohne Konvertierung zurückbenannt: {{count}}. Benenne sie in kleineren Gruppen erneut um.",
+      "burstDoneTitle": "{{count}} weitere Dateien konvertiert",
+      "burstDoneBody": "Gleichzeitig umbenannte Dateien liegen unter ihren neuen Namen bereit.",
+      "folderOptionsTitle": "Das Optionsfenster gilt nur für einzelne Dateien",
+      "folderOptionsBody": "{{name}} hat seinen Namen zurück; nichts wurde konvertiert. Benenne ihn in {{plain}} um, um mit den Standardeinstellungen zu konvertieren."
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "Dieses Bild ist {{width}}×{{height}} px groß. ICO ist auf {{maxWidth}}×{{maxHeight}} px begrenzt: verkleinern Sie es oder wählen Sie ein anderes Format."
+  },
+  "failure": {
+    "advice": {
+      "Io": "Die Datei oder der Ordner konnte nicht gelesen oder geschrieben werden. Prüfen Sie, ob die Datei noch vorhanden ist und der Ordner beschreibbar ist.",
+      "Format": "Diese Datei wurde nicht erkannt. Sie ist vielleicht beschädigt oder in einem Format, das die App nicht lesen kann.",
+      "Decode": "Die Konvertierung wurde nicht abgeschlossen. Die Datei ist vielleicht beschädigt; es wurde nichts gespeichert.",
+      "Validation": "Diese Konvertierung wurde vor dem Start abgelehnt. Prüfen Sie die Optionen für dieses Format und versuchen Sie es erneut.",
+      "Internal": "In der App ist etwas schiefgelaufen. Versuchen Sie es erneut; wenn es wieder passiert, melden Sie es mit den Details unten."
+    },
+    "kind": {
+      "Io": "Dateien lesen oder schreiben",
+      "Format": "Datei nicht erkannt",
+      "Decode": "Konvertierung",
+      "Validation": "Optionen oder Weg abgelehnt",
+      "Internal": "Intern"
+    },
+    "stage": {
+      "Validate": "Anfrage prüfen",
+      "Plan": "Vorbereitung",
+      "Execute": "Konvertierung"
     }
   }
 }

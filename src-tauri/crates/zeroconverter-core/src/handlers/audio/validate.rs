@@ -11,7 +11,7 @@ pub fn validate_audio(request: &ConversionRequest) -> Result<(), AppError> {
         )));
     }
 
-    super::shape::AudioOptions::parse(&request.options)?;
+    super::shape::AudioOptions::parse_for(&request.output_format.0, &request.options)?;
 
     let input_ext = input_path
         .extension()

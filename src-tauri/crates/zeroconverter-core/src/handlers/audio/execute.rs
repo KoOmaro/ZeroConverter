@@ -108,7 +108,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join(format!("out.{ext}"));
         let req = make_request(AssetFamily::Audio, input, &out, ext, None);
-        execute_audio(&req).unwrap();
+        let message = execute_audio(&req).unwrap().message;
+        assert!(
+            !message.contains("rounded") && !message.contains("clipped"),
+            "{message}"
+        );
         let mut back = Vec::new();
         pcm::stream_pcm(&out, |s, _| {
             back.extend(s.iter().map(|&x| pcm::to_int(x, bits)));
@@ -126,6 +130,80 @@ mod tests {
             assert_eq!(bits, 24, "{ext} must stay 24-bit");
             assert!(back == samples, "{ext} changed 24-bit samples");
         }
+    }
+
+    /// A source deeper than what WAV, FLAC and AIFF are written at (float,
+    /// 32-bit) is not called lossless: the result says it was rounded, and
+    /// how many samples above full scale were clipped.
+    #[test]
+    fn lossless_outputs_say_when_the_source_was_reduced_or_clipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let float = dir.path().join("float.wav");
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: 8_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = WavWriter::create(&float, spec).unwrap();
+        for s in [0.5f32, 1.25, -1.5, 2f32.powi(-30)] {
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+
+        for ext in ["flac", "aiff", "wav"] {
+            let out = dir.path().join(format!("f.{ext}"));
+            let done = if ext == "wav" {
+                // WAV to WAV is not a route; the encoder is the same.
+                super::super::formats::wav::encode(&float, &out, &AudioOptions::default())
+            } else {
+                execute_audio(&make_request(AssetFamily::Audio, &float, &out, ext, None))
+            }
+            .unwrap();
+            let m = done.message;
+            assert!(!m.contains("lossless"), "{ext}: {m}");
+            assert!(
+                m.contains("32-bit float source was rounded to 24-bit"),
+                "{ext}: {m}"
+            );
+            assert!(
+                m.contains("2 samples above full scale were clipped"),
+                "{ext}: {m}"
+            );
+            let mut back = Vec::new();
+            pcm::stream_pcm(&out, |s, _| {
+                back.extend(s.iter().map(|&x| pcm::to_int(x, 24)));
+                Ok(())
+            })
+            .unwrap();
+            // The clamp, as documented: 1.25 is written as full scale.
+            assert_eq!(back[..3], [4_194_304, 8_388_607, -8_388_608], "{ext}");
+        }
+
+        let int32 = dir.path().join("int32.wav");
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: 8_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = WavWriter::create(&int32, spec).unwrap();
+        for s in [1i32, i32::MAX, i32::MIN, 0] {
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+        let out = dir.path().join("i.flac");
+        let m = execute_audio(&make_request(
+            AssetFamily::Audio,
+            &int32,
+            &out,
+            "flac",
+            None,
+        ))
+        .unwrap()
+        .message;
+        assert!(m.contains("32-bit source was rounded to 24-bit"), "{m}");
+        assert!(!m.contains("clipped"), "{m}");
     }
 
     #[test]
@@ -239,6 +317,46 @@ mod tests {
         .unwrap();
         let spec = pcm::inspect(&m4a).unwrap();
         assert_eq!((spec.channels, spec.sample_rate), (1, 48000));
+        assert_no_temp_workspace_debris(dir.path());
+    }
+
+    /// Every sample rate AAC offers is one FFmpeg's encoder writes; one it
+    /// does not offer is refused before FFmpeg runs.
+    #[test]
+    fn every_offered_aac_sample_rate_encodes() {
+        use crate::conversion::options::OptionValue;
+        let input = create_test_wav(1, 44100, 200);
+        let request = |rate: i64, out: &std::path::Path| {
+            make_request(
+                AssetFamily::Audio,
+                input.path(),
+                out,
+                "m4a",
+                Some(serde_json::json!({ "sample_rate": rate })),
+            )
+        };
+        let refused = crate::handlers::audio::validate::validate_audio(&request(
+            50_000,
+            std::path::Path::new("x.m4a"),
+        ));
+        assert!(
+            matches!(&refused, Err(AppError::Validate(m)) if m.contains("44100")),
+            "{refused:?}"
+        );
+        if crate::handlers::video::ffmpeg::locate().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for value in super::super::shape::AAC_SAMPLE_RATE.offered_values() {
+            let OptionValue::Int(rate) = value else {
+                continue;
+            };
+            let out = dir.path().join(format!("{rate}.m4a"));
+            let req = request(rate, &out);
+            crate::handlers::audio::validate::validate_audio(&req).unwrap();
+            execute_audio(&req).unwrap_or_else(|e| panic!("{rate} Hz: {e}"));
+            assert_eq!(pcm::inspect(&out).unwrap().sample_rate, rate as u32);
+        }
         assert_no_temp_workspace_debris(dir.path());
     }
 

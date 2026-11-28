@@ -2,7 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { OptionSpecDto, OptionValue } from "../../application/converterTypes";
-import { isVisible, valueOf, type OptionValues } from "../../application/outputOptions.mjs";
+import { draftKey, isVisible, parseNumberDraft, valueOf, type DraftError, type OptionValues } from "../../application/outputOptions.mjs";
 
 /**
  * Draws the options the engine declares for one target format. Which
@@ -44,40 +44,92 @@ interface FieldProps {
   spec: OptionSpecDto;
   value: OptionValue;
   onChange: (value: OptionValue) => void;
+  /** A typed value that cannot be sent (the draft) or no longer blocks (null). */
+  onDraftError?: (spec: OptionSpecDto, draft: DraftError | null) => void;
+  /** The draft in error this field had before it was unmounted (rail folded). */
+  savedDraft?: DraftError;
   disabled: boolean;
   id: string;
   /** Inline next to another field: the label moves into the placeholder. */
   compact?: boolean;
 }
 
-const OptionField: React.FC<FieldProps> = ({ spec, value, onChange, disabled, id, compact }) => {
+/**
+ * A number without presets is typed in. The text stays a draft until it is a
+ * whole number within the spec's bounds: only then is it stored. Otherwise the
+ * field says why and reports the error, so Convert waits.
+ */
+const NumberField: React.FC<FieldProps> = ({ spec, value, onChange, onDraftError, savedDraft, disabled, id, compact }) => {
+  const { t } = useTranslation();
+  const label = optionLabel(t, spec);
+  const shown = typeof value === "number" ? String(value) : "";
+  // Back after the rail was folded: the text in error and its message return.
+  const [draft, setDraft] = React.useState(savedDraft?.text ?? shown);
+  const [error, setError] = React.useState<"integer" | "range" | null>(savedDraft?.error ?? null);
+
+  // The value changed from elsewhere (Fit to 256): show it. Typing never changes
+  // the value while the draft is in error, so a change then is always outside.
+  // Runs on value changes only, not on every keystroke or on mount.
+  const seenValue = React.useRef(value);
+  React.useEffect(() => {
+    if (Object.is(seenValue.current, value)) return;
+    seenValue.current = value;
+    if (error) {
+      setDraft(shown);
+      setError(null);
+      onDraftError?.(spec, null);
+      return;
+    }
+    const parsed = parseNumberDraft(spec, draft);
+    if (parsed.error || parsed.value !== (typeof value === "number" ? value : null)) setDraft(shown);
+  }, [value]);
+  // An unmounted field keeps its error: the owner drops it only when the
+  // option leaves the panel (`liveDrafts`), not when the rail is folded.
+
+  const errorId = `${id}-error`;
+  const message = error === "range"
+    ? t("option.invalidRange", { min: spec.min, max: spec.max })
+    : error === "integer" ? t("option.invalidInteger") : null;
+  return (
+    <div className={compact ? "flex-1 space-y-1" : "space-y-1.5"}>
+      {!compact && <label htmlFor={id} className="type-control-label text-text-secondary">{label}</label>}
+      <input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        autoComplete="off"
+        min={spec.min}
+        max={spec.max}
+        placeholder={t(`option.${spec.key}.placeholder`, { defaultValue: label })}
+        aria-label={compact ? label : undefined}
+        aria-invalid={message ? true : undefined}
+        aria-describedby={message ? errorId : undefined}
+        disabled={disabled}
+        value={draft}
+        onChange={(e) => {
+          const text = e.target.value;
+          const parsed = parseNumberDraft(spec, text, e.target.validity.badInput);
+          setDraft(text);
+          setError(parsed.error ?? null);
+          onDraftError?.(spec, parsed.error ? { text, error: parsed.error } : null);
+          if (!parsed.error) onChange(parsed.value);
+        }}
+        className="zc-field"
+      />
+      {message && (
+        <p id={errorId} role="alert" className="text-[12px] leading-snug text-danger">{message}</p>
+      )}
+    </div>
+  );
+};
+
+const OptionField: React.FC<FieldProps> = (props) => {
+  const { spec, value, onChange, disabled, id } = props;
   const { t } = useTranslation();
   const label = optionLabel(t, spec);
   const caption = <label htmlFor={id} className="type-control-label text-text-secondary">{label}</label>;
 
-  // A number without presets is typed in.
-  if (spec.control === "number" && !spec.presets?.length) {
-    const placeholder = t(`option.${spec.key}.placeholder`, { defaultValue: label });
-    return (
-      <div className={compact ? "flex-1" : "space-y-1.5"}>
-        {!compact && caption}
-        <input
-          id={id}
-          type="number"
-          inputMode="numeric"
-          autoComplete="off"
-          min={spec.min}
-          max={spec.max}
-          placeholder={placeholder}
-          aria-label={compact ? label : undefined}
-          disabled={disabled}
-          value={typeof value === "number" ? value : ""}
-          onChange={(e) => onChange(e.target.value ? Math.floor(Number(e.target.value)) : null)}
-          className="zc-field"
-        />
-      </div>
-    );
-  }
+  if (spec.control === "number" && !spec.presets?.length) return <NumberField {...props} />;
 
   switch (spec.control) {
     case "slider": {
@@ -156,6 +208,10 @@ interface OptionFieldsProps {
   family: string;
   target: string;
   onChange: (spec: OptionSpecDto, value: OptionValue) => void;
+  /** A typed number that cannot be sent yet (the draft), or that no longer blocks (null). */
+  onDraftError?: (spec: OptionSpecDto, draft: DraftError | null) => void;
+  /** Drafts in error by `draftKey`, shown again when a field comes back. */
+  drafts?: ReadonlyMap<string, DraftError>;
   disabled?: boolean;
   /** Prefix for element ids, unique on the page. */
   idPrefix: string;
@@ -164,7 +220,7 @@ interface OptionFieldsProps {
 /** Every option in play for one target, in the engine's order. Number fields
  *  switched on by the same option (resize width and height) share a row. */
 export const OptionFields: React.FC<OptionFieldsProps> = ({
-  specs, values, family, target, onChange, disabled = false, idPrefix,
+  specs, values, family, target, onChange, onDraftError, drafts, disabled = false, idPrefix,
 }) => {
   const shown = specs.filter((spec) => isVisible(spec, specs, values, family, target));
   const rows: OptionSpecDto[][] = [];
@@ -183,6 +239,8 @@ export const OptionFields: React.FC<OptionFieldsProps> = ({
       spec={spec}
       value={valueOf(spec, values, family, target)}
       onChange={(value) => onChange(spec, value)}
+      onDraftError={onDraftError}
+      savedDraft={drafts?.get(draftKey(family, target, spec))}
       disabled={disabled}
       compact={compact}
     />

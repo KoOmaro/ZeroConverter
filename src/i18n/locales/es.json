@@ -105,7 +105,9 @@
     },
     "max_height": {
       "label": "Resolución"
-    }
+    },
+    "invalidInteger": "Escribe un número entero.",
+    "invalidRange": "Escribe un número entero entre {{min}} y {{max}}."
   },
   "picker": {
     "optionLabel": "Formato de salida {{format}}",
@@ -121,7 +123,8 @@
     "nothingReadable": "No se puede leer ninguno de estos archivos. Añade imágenes, texturas, HDR o audio.",
     "skipped_one": "{{count}} archivo no se puede leer y se omitirá.",
     "skipped_many": "{{count}} de archivos no se pueden leer y se omitirán.",
-    "skipped_other": "{{count}} archivos no se pueden leer y se omitirán."
+    "skipped_other": "{{count}} archivos no se pueden leer y se omitirán.",
+    "fixOption": "Una opción tiene un valor que no se puede usar. Corrígelo para convertir."
   },
   "queue": {
     "title": "Cola",
@@ -249,7 +252,9 @@
     "unpacking": "Descomprimiendo FFmpeg",
     "compareChecksum": "Comparando la suma de verificación",
     "progressOf": "{{done}} de {{total}}",
-    "filesOf": "{{done}} de {{total}} archivos"
+    "filesOf": "{{done}} de {{total}} archivos",
+    "formatNeedsTitle": "{{format}} necesita FFmpeg",
+    "formatNeedsBody": "ZeroConverter escribe {{format}} con FFmpeg, que se descarga una sola vez ({{size}}) desde {{host}}, se comprueba con una suma de verificación fija y se guarda en la carpeta de datos de la aplicación. Todo lo demás sigue funcionando sin conexión."
   },
   "quick": {
     "gone": "Esta conversión ya no está en espera.",
@@ -257,7 +262,8 @@
     "longestSide": "Lado más largo",
     "original": "Original",
     "cancel": "Cancelar",
-    "convert": "Convertir"
+    "convert": "Convertir",
+    "loading": "Cargando las opciones…"
   },
   "settings": {
     "title": "Ajustes",
@@ -329,7 +335,9 @@
     "updateCheck": "Comprobar ahora",
     "updateDownloading": "Descargando…",
     "updateRetry": "Reintentar",
-    "updateInstall": "Descargar y reiniciar"
+    "updateInstall": "Descargar y reiniciar",
+    "notWatched": "No se vigila ahora",
+    "notWatchedTitle": "Esta carpeta no se puede vigilar ahora: puede que no exista, que esté en una unidad desconectada o que no se alcance en la red. Los cambios de nombre ahí no se convierten hasta que vuelva; ZeroConverter sigue intentándolo."
   },
   "sound": {
     "silver": "Plata",
@@ -420,7 +428,37 @@
       "folderStopped": "Se dejaron como estaban porque se desactivó convertir al cambiar el nombre: {{count}}.",
       "folderNoFfmpeg": "Se dejaron como estaban porque necesitan FFmpeg: {{count}}. Descárgalo en la ventana que se abrió y vuelve a renombrar la carpeta.",
       "folderLarge": "Omitidos por superar 100 MB: {{count}}. Cámbiales el nombre uno por uno.",
-      "folderTaken": "Omitidos porque ya existe un archivo con el nombre nuevo: {{count}}."
+      "folderTaken": "Omitidos porque ya existe un archivo con el nombre nuevo: {{count}}.",
+      "queueFullTitle": "Demasiados archivos a la vez",
+      "queueFullBody": "Nombres restaurados sin convertir: {{count}}. Vuelve a renombrarlos en grupos más pequeños.",
+      "burstDoneTitle": "{{count}} archivos más convertidos",
+      "burstDoneBody": "Los archivos renombrados a la vez están listos con sus nuevos nombres.",
+      "folderOptionsTitle": "La ventana de opciones es solo para archivos sueltos",
+      "folderOptionsBody": "{{name}} recuperó su nombre; no se convirtió nada. Cámbiale el nombre a {{plain}} para convertir con los ajustes estándar."
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "Esta imagen mide {{width}}×{{height}} px. ICO admite hasta {{maxWidth}}×{{maxHeight}} px: redúcela para que quepa o elige otro formato."
+  },
+  "failure": {
+    "advice": {
+      "Io": "No se pudo leer o escribir el archivo o la carpeta. Comprueba que el archivo sigue ahí y que se puede escribir en la carpeta.",
+      "Format": "No se pudo reconocer este archivo. Puede estar dañado o en un formato que la aplicación no puede leer.",
+      "Decode": "La conversión no terminó. Puede que el archivo esté dañado; no se guardó nada.",
+      "Validation": "Esta conversión se rechazó antes de empezar. Revisa las opciones de este formato y vuelve a intentarlo.",
+      "Internal": "Algo falló dentro de la aplicación. Vuelve a intentarlo; si sigue pasando, infórmalo con los detalles de abajo."
+    },
+    "kind": {
+      "Io": "Lectura o escritura de archivos",
+      "Format": "Archivo no reconocido",
+      "Decode": "Conversión",
+      "Validation": "Opciones o ruta rechazadas",
+      "Internal": "Interno"
+    },
+    "stage": {
+      "Validate": "Comprobación de la solicitud",
+      "Plan": "Preparación",
+      "Execute": "Conversión"
     }
   }
 }

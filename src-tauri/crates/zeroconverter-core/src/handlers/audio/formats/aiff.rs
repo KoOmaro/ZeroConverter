@@ -89,7 +89,8 @@ impl<W: Write + Seek> AiffWriter<W> {
             .frames
             .checked_add((samples.len() / self.channels) as u64)
             .ok_or_else(|| AppError::Execute("AIFF frame count overflow".into()))?;
-        if data_bytes > u64::from(u32::MAX) - 46 || frames > u64::from(u32::MAX) {
+        // 46 header bytes after FORM's size, plus a possible pad byte.
+        if data_bytes > u64::from(u32::MAX) - 47 || frames > u64::from(u32::MAX) {
             return Err(AppError::Execute(
                 "AIFF exceeds 32-bit container length".into(),
             ));
@@ -105,9 +106,15 @@ impl<W: Write + Seek> AiffWriter<W> {
     }
 
     fn finalize(mut self) -> Result<(), AppError> {
+        // IFF chunks are word aligned: an odd sound body (24-bit, odd
+        // sample count) is followed by one pad byte, counted in FORM only.
+        let pad = self.sample_bytes % 2;
+        if pad == 1 {
+            self.sink.write_all(&[0]).map_err(io_error)?;
+        }
         self.sink.seek(SeekFrom::Start(4)).map_err(io_error)?;
         self.sink
-            .write_all(&(46 + self.sample_bytes as u32).to_be_bytes())
+            .write_all(&((46 + self.sample_bytes + pad) as u32).to_be_bytes())
             .map_err(io_error)?;
         self.sink.seek(SeekFrom::Start(22)).map_err(io_error)?;
         self.sink
@@ -131,7 +138,9 @@ pub fn encode(
     options: &AudioOptions,
 ) -> Result<ConversionResult, AppError> {
     let spec = shape::inspect_with(input, options)?;
-    let bits = pcm::lossless_bits(input);
+    let depth = pcm::lossless_depth(input);
+    let bits = depth.bits;
+    let mut clipped = 0u64;
     execute::write_atomically(output, options, |temporary| {
         let file = std::fs::File::create(temporary).map_err(io_error)?;
         let mut writer = AiffWriter::with_bits(BufWriter::new(file), spec, bits)?;
@@ -141,13 +150,19 @@ pub fn encode(
                     "Source audio specification changed".into(),
                 ));
             }
+            clipped += pcm::count_clipped(samples);
             writer.write_samples(samples)
         })?;
         writer.finalize()
     })?;
     Ok(execute::success_result(
         output,
-        &format!("Successfully converted to AIFF ({bits}-bit)"),
+        &pcm::lossless_message(
+            "AIFF",
+            format!("Successfully converted to AIFF ({bits}-bit)"),
+            depth,
+            clipped,
+        ),
     ))
 }
 
@@ -195,6 +210,39 @@ mod tests {
             .expect("dir")
             .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().starts_with("zero_tmp_")));
+    }
+
+    /// 24-bit mono with an odd frame count has an odd SSND body: IFF wants
+    /// a pad byte after it, counted in FORM but not in SSND.
+    #[test]
+    fn an_odd_sound_chunk_gets_its_pad_byte() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for frames in [1usize, 3, 5] {
+            let path = dir.path().join(format!("odd{frames}.aiff"));
+            let file = std::fs::File::create(&path).expect("create");
+            let spec = pcm::AudioSpec {
+                sample_rate: 48_000,
+                channels: 1,
+            };
+            let mut writer = AiffWriter::with_bits(file, spec, 24).expect("header");
+            writer
+                .write_samples(&vec![0.25f32; frames])
+                .expect("samples");
+            writer.finalize().expect("finalize");
+            let bytes = std::fs::read(&path).expect("read");
+            let be = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+            assert_eq!(bytes.len() % 2, 0, "{frames} frames: even length");
+            assert_eq!(be(4) as usize, bytes.len() - 8, "FORM size");
+            assert_eq!(be(42) as usize, 8 + 3 * frames, "SSND size has no pad");
+            assert_eq!(*bytes.last().unwrap(), 0);
+            let mut decoded = 0usize;
+            pcm::stream_pcm(&path, |s, _| {
+                decoded += s.len();
+                Ok(())
+            })
+            .expect("decode");
+            assert_eq!(decoded, frames);
+        }
     }
 
     #[test]

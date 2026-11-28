@@ -30,6 +30,10 @@ pub struct FormatDescriptorDto {
     /// What can be set when this format is the target, as the engine
     /// declares it (`core::conversion::options`). Empty for read-only formats.
     pub options: Vec<&'static crate::core::conversion::options::OptionSpec>,
+    /// Writing this format runs FFmpeg (`ConverterHandler::needs_ffmpeg`):
+    /// every video target, and audio written as M4A or AAC. The queue asks
+    /// for the FFmpeg download before the first such job.
+    pub needs_ffmpeg: bool,
 }
 
 #[derive(Serialize)]

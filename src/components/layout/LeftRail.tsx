@@ -4,7 +4,7 @@ import { ArrowRight, ChevronLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { FormatPicker } from "../common/FormatPicker";
 import { OptionFields } from "../options/OptionFields";
-import type { OptionValues } from "../../application/outputOptions.mjs";
+import type { DraftError, OptionValues } from "../../application/outputOptions.mjs";
 
 export interface OptionSection {
   family: string;
@@ -28,11 +28,17 @@ interface LeftRailProps {
   optionSections: OptionSection[];
   optionValues: OptionValues;
   setOptionValue: (family: string, target: string, spec: OptionSpecDto, value: OptionValue) => void;
+  /** A typed number that cannot be sent yet keeps Convert off until it is fixed. */
+  setOptionDraftError: (family: string, target: string, spec: OptionSpecDto, draft: DraftError | null) => void;
+  /** Typed numbers in error, kept while the rail is folded. */
+  optionDrafts: ReadonlyMap<string, DraftError>;
   applySuggestion: (action: string, family: string, target: string) => void;
   overwrite: boolean;
   setOverwrite: (val: boolean) => void;
   onSubmit: () => void;
   canSubmit: boolean;
+  /** A submission is under way (large-file question, FFmpeg card, IPC). */
+  isSubmitting: boolean;
   submitHint?: string | null;
   version: string;
   preflightResult: PreflightResultDto | null;
@@ -56,11 +62,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   optionSections,
   optionValues,
   setOptionValue,
+  setOptionDraftError,
+  optionDrafts,
   applySuggestion,
   overwrite,
   setOverwrite,
   onSubmit,
   canSubmit,
+  isSubmitting,
   submitHint,
   version: _version,
   preflightResult,
@@ -110,7 +119,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         <button
           type="button"
           onClick={onSubmit}
-          disabled={isProcessing || !canSubmit}
+          disabled={isProcessing || isSubmitting || !canSubmit}
           title={submitHint ?? convertLabel}
           aria-label={convertLabel}
           className="zc-btn zc-btn-primary mb-3 !h-9 !w-9 !p-0"
@@ -175,6 +184,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 family={section.family}
                 target={section.target}
                 onChange={(spec, value) => setOptionValue(section.family, section.target, spec, value)}
+                onDraftError={(spec, draft) => setOptionDraftError(section.family, section.target, spec, draft)}
+                drafts={optionDrafts}
                 disabled={isProcessing}
               />
             </div>
@@ -197,7 +208,16 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
         {preflightResult && preflightResult.is_valid === false && preflightResult.severity === "error" && (
           <div className="rounded-card border border-warning-border bg-warning-soft p-3" role="alert">
-            <p className="text-[12px] leading-snug text-warning">{preflightResult.message}</p>
+            <p className="text-[12px] leading-snug text-warning">
+              {preflightResult.code === "ICO_DIMENSIONS_EXCEED_LIMIT" && preflightResult.current_width !== null
+                ? t("preflight.icoTooLarge", {
+                    width: preflightResult.current_width,
+                    height: preflightResult.current_height,
+                    maxWidth: preflightResult.max_width,
+                    maxHeight: preflightResult.max_height,
+                  })
+                : preflightResult.message}
+            </p>
             {preflightResult.suggested_action === "FIT_BOX_256" && imageSection && (
               <button
                 type="button"
@@ -220,7 +240,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         <button
           type="button"
           onClick={onSubmit}
-          disabled={isProcessing || !canSubmit}
+          disabled={isProcessing || isSubmitting || !canSubmit}
           className="zc-btn zc-btn-lg zc-btn-primary w-full"
           data-press="wide"
         >

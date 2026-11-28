@@ -33,8 +33,20 @@ pub fn probe_image(path: &Path) -> Result<InputFormat, AppError> {
         ));
     }
 
-    // Fallback to extension if signature didn't match (though signature-first is required).
-    // ICO is intentionally excluded here — ICO files must pass signature validation above.
+    // SVG is text with no magic number: look for its root element in the
+    // first 4 KB, whatever the file is called.
+    let mut svg_head = vec![0u8; 4096];
+    let svg_n = File::open(path)
+        .and_then(|mut f| f.read(&mut svg_head))
+        .map_err(|e| AppError::Io(e.to_string()))?;
+    svg_head.truncate(svg_n);
+    if super::svg::probe_is_svg(&svg_head) {
+        return Ok(InputFormat("svg".to_string()));
+    }
+
+    // No signature matched: the name is not evidence (it would pass this
+    // check and then fail the conversion, which goes by content too). Only
+    // the SVG names get their own message.
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         let lowered = ext.to_lowercase();
 
@@ -45,42 +57,11 @@ pub fn probe_image(path: &Path) -> Result<InputFormat, AppError> {
             ));
         }
 
-        // SVG detection: read up to 4KB and use the SVG probe helper.
-        // SVG is text-based and has no binary magic signature, so this uses
-        // a combination of extension + content sniffing.
+        // .svg extension but content doesn't look like SVG (checked above) — reject
         if lowered == "svg" {
-            let mut svg_file = File::open(path).map_err(|e| AppError::Io(e.to_string()))?;
-            let mut svg_buffer = vec![0u8; 4096];
-            let svg_n = svg_file
-                .read(&mut svg_buffer)
-                .map_err(|e| AppError::Io(e.to_string()))?;
-            svg_buffer.truncate(svg_n);
-
-            if super::svg::probe_is_svg(&svg_buffer) {
-                return Ok(InputFormat("svg".to_string()));
-            }
-            // .svg extension but content doesn't look like SVG — reject
             return Err(AppError::Probe(
                 "File has .svg extension but does not contain valid SVG content".to_string(),
             ));
-        }
-
-        if lowered == "png"
-            || lowered == "jpg"
-            || lowered == "jpeg"
-            || lowered == "webp"
-            || lowered == "bmp"
-            || lowered == "tiff"
-            || lowered == "tif"
-        {
-            let canon = if lowered == "tif" {
-                "tiff".to_string()
-            } else if lowered == "jpeg" {
-                "jpg".to_string()
-            } else {
-                lowered
-            };
-            return Ok(InputFormat(canon));
         }
     }
 
@@ -236,13 +217,14 @@ mod tests {
 
     #[test]
     fn probe_rejects_text_file_with_image_extension() {
-        // A .png file that's actually plain text
+        // A .png file that's actually plain text: the name is not evidence.
         let text = b"Hello, this is not an image file at all.";
         let file = temp_file_with_bytes("png", text);
         let result = probe_image(file.path());
-        // Signature check fails, but extension fallback exists for png
-        // This tests the fallback behavior
-        assert!(result.is_ok(), "Extension fallback should accept .png");
+        assert!(
+            matches!(&result, Err(AppError::Probe(m)) if m.contains("unknown image format")),
+            "{result:?}"
+        );
     }
 
     #[test]
@@ -255,19 +237,24 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════
-    // Extension Fallback Tests
+    // No extension fallback
     // ═══════════════════════════════════════════
 
     #[test]
-    fn probe_falls_back_to_extension_for_unrecognized_signature_with_known_ext() {
-        // Unknown signature but .webp extension → fallback
+    fn probe_never_accepts_an_unknown_signature_by_its_extension() {
+        // Validation and conversion both go by content: a name alone would
+        // pass the check and then fail the conversion.
         let unknown_sig = [
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
         ];
-        let file = temp_file_with_bytes("webp", &unknown_sig);
-        let result = probe_image(file.path());
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().0, "webp");
+        for ext in ["png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif"] {
+            let file = temp_file_with_bytes(ext, &unknown_sig);
+            let result = probe_image(file.path());
+            assert!(
+                matches!(result, Err(AppError::Probe(_))),
+                "{ext}: {result:?}"
+            );
+        }
     }
 
     #[test]
@@ -323,18 +310,6 @@ mod tests {
         let result = probe_image(file.path());
         assert!(result.is_ok());
         assert_eq!(result.unwrap().0, "tiff");
-    }
-
-    #[test]
-    fn probe_falls_back_to_extension_for_tif() {
-        // Unknown signature but .tif extension — fallback
-        let unknown_sig = [
-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
-        ];
-        let file = temp_file_with_bytes("tif", &unknown_sig);
-        let result = probe_image(file.path());
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().0, "tiff"); // Should resolve to canonical "tiff"
     }
 
     // ═══════════════════════════════════════════

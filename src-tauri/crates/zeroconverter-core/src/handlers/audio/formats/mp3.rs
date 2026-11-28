@@ -108,13 +108,20 @@ pub fn encode(
     ))
 }
 
-/// Nearest LAME constant bitrate at or below the request (96 at least),
-/// and that rate in kbps for the message.
+/// Nearest standard MP3 bitrate at or below the request (32 at least, 320
+/// at most), and that rate in kbps for the message. Every rate LAME offers
+/// from 32 up is here, so a standard rate is written as asked. (LAME's
+/// table has no 56; it becomes 48.)
 #[cfg(feature = "mp3")]
 fn mp3_bitrate(kbps: u32) -> (mp3lame_encoder::Bitrate, u32) {
     use mp3lame_encoder::Bitrate::*;
     match kbps {
-        0..=111 => (Kbps96, 96),
+        0..=39 => (Kbps32, 32),
+        40..=47 => (Kbps40, 40),
+        48..=63 => (Kbps48, 48),
+        64..=79 => (Kbps64, 64),
+        80..=95 => (Kbps80, 80),
+        96..=111 => (Kbps96, 96),
         112..=127 => (Kbps112, 112),
         128..=159 => (Kbps128, 128),
         160..=191 => (Kbps160, 160),
@@ -122,5 +129,66 @@ fn mp3_bitrate(kbps: u32) -> (mp3lame_encoder::Bitrate, u32) {
         224..=255 => (Kbps224, 224),
         256..=319 => (Kbps256, 256),
         _ => (Kbps320, 320),
+    }
+}
+
+#[cfg(all(test, feature = "mp3"))]
+mod tests {
+    use super::*;
+    use crate::conversion::options::{Control, OptionValue};
+
+    /// Every value the spec offers (default, presets, bounds) and every
+    /// standard MP3 rate up to 320 is written at exactly that rate.
+    #[test]
+    fn offered_bitrates_are_applied_exactly() {
+        let mut wanted: Vec<i64> = shape::MP3_BITRATE
+            .offered_values()
+            .into_iter()
+            .filter_map(|v| match v {
+                OptionValue::Int(i) => Some(i),
+                _ => None,
+            })
+            .filter(|kbps| *kbps <= 320)
+            .collect();
+        wanted.extend([32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]);
+        for kbps in wanted {
+            assert_eq!(i64::from(mp3_bitrate(kbps as u32).1), kbps, "{kbps} kbps");
+        }
+        // In between: the rate at or below; above 320: 320.
+        assert_eq!(mp3_bitrate(56).1, 48);
+        assert_eq!(mp3_bitrate(100).1, 96);
+        let Control::Number { max, .. } = shape::MP3_BITRATE.control else {
+            panic!("MP3 bitrate is a number")
+        };
+        assert_eq!(mp3_bitrate(max as u32).1, 320);
+    }
+
+    #[test]
+    fn a_low_bitrate_gives_a_small_file_and_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let wav = dir.path().join("noise.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec).expect("wav");
+        let mut x = 3u32;
+        for _ in 0..(2 * 44_100 * 2) {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            writer.write_sample((x >> 18) as i16).expect("sample");
+        }
+        writer.finalize().expect("finalize");
+        let out = dir.path().join("low.mp3");
+        let options = AudioOptions {
+            bitrate_kbps: Some(32),
+            ..Default::default()
+        };
+        let done = encode(&wav, &out, &options).expect("encode");
+        assert!(done.message.contains("32kbps"), "{}", done.message);
+        // Two seconds at 32 kbps is about 8 KB; at 96 kbps it would be 24 KB.
+        let size = std::fs::metadata(&out).expect("output").len();
+        assert!(size < 12_000, "{size} bytes for 2 s at 32 kbps");
     }
 }

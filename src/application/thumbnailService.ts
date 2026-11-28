@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { thumbnailGateway } from "../platform/tauri/thumbnailGateway";
+import { createThumbnailCache } from "./thumbnailCache.mjs";
 
 const THUMB_SIZE = 200;
 
@@ -34,8 +35,12 @@ export function resetThumbnailDebugStats() {
 
 // ─── Caches ──────────────────────────────────────────────────────────
 
-/** Completed thumbnail asset URLs, keyed by composite thumbnail key. */
-const thumbnailCache = new Map<string, string>();
+/**
+ * Completed thumbnail asset URLs, by size and path. Bounded (least recently
+ * used first), and forgotten when a file is added again (`forgetThumbnails`).
+ */
+const THUMBNAIL_CACHE_CAPACITY = 2000;
+const thumbnailCache = createThumbnailCache(THUMBNAIL_CACHE_CAPACITY);
 
 /**
  * In-flight backend requests, keyed by composite thumbnail key.
@@ -55,7 +60,18 @@ function thumbnailKey(path: string, size: number, cacheKeyHint?: string | null):
 
 /** Check if a thumbnail is already cached (synchronous). */
 export function getCachedThumbnail(path: string): string | undefined {
-  return thumbnailCache.get(thumbnailKey(path, THUMB_SIZE));
+  return thumbnailCache.get(THUMB_SIZE, path);
+}
+
+/**
+ * Forget what is known about these files, so the next preview asks the backend
+ * (whose cache follows the file's size and modification time). Called when
+ * files are added, so a file re-exported under the same name shows its new
+ * content.
+ */
+export function forgetThumbnails(paths: string[]): void {
+  thumbnailCache.forget(paths);
+  for (const path of paths) inFlightThumbnails.delete(thumbnailKey(path, THUMB_SIZE));
 }
 
 /**
@@ -69,7 +85,7 @@ export async function requestThumbnail(path: string): Promise<string> {
   const key = thumbnailKey(path, THUMB_SIZE);
 
   // 1. Check completed cache
-  const cached = thumbnailCache.get(key);
+  const cached = thumbnailCache.get(THUMB_SIZE, path);
   if (cached) {
     thumbnailDebugStats.completedCacheHits++;
     return cached;
@@ -84,10 +100,13 @@ export async function requestThumbnail(path: string): Promise<string> {
 
   // 3. Start new backend request and store the shared promise
   thumbnailDebugStats.gatewayCallsStarted++;
+  // An answer for a file forgotten meanwhile (added again) is returned to its
+  // caller but not remembered.
+  const ticket = thumbnailCache.ticket(THUMB_SIZE, path);
   const promise = thumbnailGateway
     .getOrCreateThumbnailAsset(path, THUMB_SIZE)
     .then((result) => {
-      thumbnailCache.set(key, result.asset_url);
+      thumbnailCache.set(THUMB_SIZE, path, result.asset_url, ticket);
       return result.asset_url;
     })
     .catch((err) => {
@@ -96,8 +115,9 @@ export async function requestThumbnail(path: string): Promise<string> {
     })
     .finally(() => {
       // Always clean up the in-flight entry so future callers
-      // can retry on failure or get a fresh completed-cache hit.
-      inFlightThumbnails.delete(key);
+      // can retry on failure or get a fresh completed-cache hit
+      // (unless a newer request for the same file took its place).
+      if (inFlightThumbnails.get(key) === promise) inFlightThumbnails.delete(key);
     });
 
   inFlightThumbnails.set(key, promise);

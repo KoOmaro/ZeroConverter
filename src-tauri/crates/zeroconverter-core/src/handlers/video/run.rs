@@ -3,8 +3,8 @@
 //! error messages.
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ const STALL_LIMIT: Duration = Duration::from_secs(5 * 60);
 const STDERR_KEEP: usize = 16 * 1024;
 
 use super::ffmpeg::{self, Ffmpeg};
+use super::{media, plan};
 use crate::conversion::traits::ExecContext;
 
 #[derive(Debug)]
@@ -23,6 +24,9 @@ pub enum RunError {
     /// FFmpeg ran and failed; the stderr tail explains why.
     Failed(String),
     Spawn(String),
+    /// FFmpeg exited 0 but the output is clearly shorter than the source
+    /// (a damaged or cut-off file). Not worth retrying with another encoder.
+    Short(String),
 }
 
 /// One FFmpeg invocation. `lo..hi` is the slice of the job's 0–100 progress
@@ -33,9 +37,35 @@ pub struct Run<'a> {
     pub args: Vec<String>,
     pub output: &'a Path,
     pub duration: Option<f64>,
+    /// The length this output must reach, in seconds (the longest stream it
+    /// takes from the source, as `plan::expected_*_seconds` measure it).
+    /// `None`: unknown, or not a length check (the GIF palette); the run
+    /// then succeeds on FFmpeg's exit code alone.
+    pub expect_seconds: Option<f64>,
     pub lo: f32,
     pub hi: f32,
     pub label: &'a str,
+}
+
+/// After FFmpeg exits 0: did the output reach the length expected of it?
+/// `reached` is the finished output's own length, read back with ffprobe
+/// and measured like the source's (`plan::output_seconds`). Short by more
+/// than a second (or 2% of a long source) is a failure; either side unknown
+/// passes, so only a clear shortfall ever refuses a file.
+pub fn check_complete(expected: Option<f64>, reached: Option<f64>) -> Result<(), String> {
+    let (Some(expected), Some(reached)) = (expected, reached) else {
+        return Ok(());
+    };
+    if !expected.is_finite() || !reached.is_finite() || expected <= 0.0 {
+        return Ok(());
+    }
+    let tolerance = (0.02 * expected).max(1.0);
+    if reached < expected - tolerance {
+        return Err(format!(
+            "The source looks damaged or cut short: only {reached:.1} s of {expected:.1} s could be read. Nothing was saved."
+        ));
+    }
+    Ok(())
 }
 
 /// `-progress` lines carry `out_time_us=<micro>`; returns seconds.
@@ -113,52 +143,35 @@ pub fn run(run: &Run, ctx: &ExecContext, input: &Path) -> Result<(), RunError> {
         }
     });
 
-    let mut cancelled = false;
-    let mut stalled = false;
     let mut last_percent = -1.0f32;
-    let mut last_line = Instant::now();
-    loop {
-        if ctx.is_cancelled() {
-            cancelled = true;
-            let _ = child.kill();
-            break;
-        }
-        if last_line.elapsed() > STALL_LIMIT {
-            stalled = true;
-            let _ = child.kill();
-            break;
-        }
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(line) => {
-                last_line = Instant::now();
-                if let Some(seconds) = parse_progress_line(&line) {
-                    let p = percent(seconds, run.duration, run.lo, run.hi);
-                    if p - last_percent >= 0.5 {
-                        last_percent = p;
-                        ctx.report(p, run.label);
-                    }
-                }
+    let outcome = supervise(&mut child, &rx, ctx, STALL_LIMIT, |line| {
+        if let Some(seconds) = parse_progress_line(line) {
+            let p = percent(seconds, run.duration, run.lo, run.hi);
+            if p - last_percent >= 0.5 {
+                last_percent = p;
+                ctx.report(p, run.label);
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
         }
-    }
-    let status = child.wait();
+    });
     let _ = reader.join();
     if let Some(t) = stderr_thread {
         let _ = t.join();
     }
-    if cancelled {
-        return Err(RunError::Cancelled);
-    }
-    if stalled {
-        return Err(RunError::Failed(format!(
-            "FFmpeg stopped responding (no progress for {} minutes)",
-            STALL_LIMIT.as_secs() / 60
-        )));
-    }
+    let status = match outcome {
+        Outcome::Cancelled => return Err(RunError::Cancelled),
+        Outcome::Stalled => {
+            return Err(RunError::Failed(format!(
+                "FFmpeg stopped responding (no progress for {} minutes)",
+                STALL_LIMIT.as_secs() / 60
+            )))
+        }
+        Outcome::Exited(status) => status,
+    };
     match status {
         Ok(s) if s.success() => {
+            if run.expect_seconds.is_some() {
+                check_complete(run.expect_seconds, output_length(run)).map_err(RunError::Short)?;
+            }
             ctx.report(run.hi, run.label);
             Ok(())
         }
@@ -175,6 +188,69 @@ pub fn run(run: &Run, ctx: &ExecContext, input: &Path) -> Result<(), RunError> {
             )))
         }
         Err(e) => Err(RunError::Spawn(e.to_string())),
+    }
+}
+
+/// The finished output's length. FFmpeg's last `out_time` is not it: that
+/// is where the last packet starts, not where it ends (a slideshow's last
+/// picture can last seconds). An output ffprobe cannot read is unknown.
+fn output_length(run: &Run) -> Option<f64> {
+    media::probe(run.ff, run.output)
+        .ok()
+        .and_then(|out| plan::output_seconds(&out))
+}
+
+/// How a supervised child ended.
+#[derive(Debug)]
+enum Outcome {
+    Exited(std::io::Result<std::process::ExitStatus>),
+    /// Killed because the job was cancelled.
+    Cancelled,
+    /// Killed after `stall` without a line on stdout.
+    Stalled,
+}
+
+/// Watches a running child until it exits: hands each stdout line (from
+/// `lines`) to `on_line`, and kills and reaps the child when the job is
+/// cancelled or no line came for `stall`. Both checks keep running after
+/// stdout closes, so a child that closes its output and then hangs is
+/// still stopped (the wait for its exit is polled, never blocking).
+fn supervise(
+    child: &mut Child,
+    lines: &Receiver<String>,
+    ctx: &ExecContext,
+    stall: Duration,
+    mut on_line: impl FnMut(&str),
+) -> Outcome {
+    let mut last_line = Instant::now();
+    let mut open = true;
+    loop {
+        if ctx.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Outcome::Cancelled;
+        }
+        if last_line.elapsed() > stall {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Outcome::Stalled;
+        }
+        if open {
+            match lines.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => {
+                    last_line = Instant::now();
+                    on_line(&line);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => open = false,
+            }
+        } else {
+            match child.try_wait() {
+                Ok(Some(status)) => return Outcome::Exited(Ok(status)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) => return Outcome::Exited(Err(e)),
+            }
+        }
     }
 }
 
@@ -200,6 +276,120 @@ mod tests {
         assert_eq!(percent(5.0, Some(10.0), 40.0, 100.0), 70.0);
         assert_eq!(percent(99.0, Some(10.0), 0.0, 100.0), 100.0);
         assert_eq!(percent(5.0, None, 10.0, 100.0), 10.0);
+    }
+
+    /// A child that keeps running after its stdout closed (the sender is
+    /// already gone). Long enough that a blocking wait would be noticed.
+    fn quiet_child() -> Child {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a long-running child")
+    }
+
+    fn closed_stdout() -> Receiver<String> {
+        let (_, rx) = mpsc::channel::<String>();
+        rx
+    }
+
+    #[test]
+    fn a_cancel_after_stdout_closed_still_kills_the_child() {
+        let mut child = quiet_child();
+        let token = tokio_util::sync::CancellationToken::new();
+        let ctx = ExecContext {
+            token: Some(token.clone()),
+            progress: None,
+        };
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            token.cancel();
+        });
+        let started = Instant::now();
+        let outcome = supervise(
+            &mut child,
+            &closed_stdout(),
+            &ctx,
+            Duration::from_secs(60),
+            |_| {},
+        );
+        let _ = canceller.join();
+        assert!(matches!(outcome, Outcome::Cancelled), "{outcome:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            child.try_wait().expect("try_wait").is_some(),
+            "the child is reaped"
+        );
+    }
+
+    #[test]
+    fn a_child_silent_after_stdout_closed_hits_the_stall_limit() {
+        let mut child = quiet_child();
+        let started = Instant::now();
+        let outcome = supervise(
+            &mut child,
+            &closed_stdout(),
+            &ExecContext::none(),
+            Duration::from_millis(300),
+            |_| {},
+        );
+        assert!(matches!(outcome, Outcome::Stalled), "{outcome:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(child.try_wait().expect("try_wait").is_some());
+    }
+
+    #[test]
+    fn lines_reach_the_callback_and_a_normal_exit_is_reported() {
+        let (tx, rx) = mpsc::channel::<String>();
+        tx.send("out_time_us=1000000".into()).unwrap();
+        drop(tx);
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut seen = Vec::new();
+        let outcome = supervise(
+            &mut child,
+            &rx,
+            &ExecContext::none(),
+            Duration::from_secs(60),
+            |l| seen.push(l.to_string()),
+        );
+        assert_eq!(seen, ["out_time_us=1000000"]);
+        assert!(matches!(outcome, Outcome::Exited(Ok(s)) if s.success()));
+    }
+
+    #[test]
+    fn a_clearly_short_output_fails_and_anything_unknown_passes() {
+        let short = check_complete(Some(4.0), Some(2.4)).unwrap_err();
+        assert!(short.contains("2.4 s of 4.0 s"), "{short}");
+        assert!(short.contains("Nothing was saved"), "{short}");
+        // Within a second (B-frames, audio priming, the last GIF frame).
+        assert!(check_complete(Some(4.0), Some(3.98)).is_ok());
+        assert!(check_complete(Some(4.0), Some(3.1)).is_ok());
+        assert!(check_complete(Some(4.0), Some(4.5)).is_ok());
+        // Long sources: 2% of an hour is 72 s.
+        assert!(check_complete(Some(3600.0), Some(3560.0)).is_ok());
+        assert!(check_complete(Some(3600.0), Some(3500.0)).is_err());
+        // Unknown on either side never refuses.
+        assert!(check_complete(None, Some(1.0)).is_ok());
+        assert!(check_complete(Some(4.0), None).is_ok());
+        assert!(check_complete(Some(f64::NAN), Some(1.0)).is_ok());
     }
 
     #[test]

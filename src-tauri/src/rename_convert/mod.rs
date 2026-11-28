@@ -9,6 +9,7 @@
 // ==============================================================================
 pub mod apply;
 mod desktop;
+mod queue;
 pub mod rule;
 mod shell_notice;
 pub mod watch;
@@ -53,18 +54,106 @@ pub struct RenameConvert {
     registry: Arc<ConverterRegistry>,
     pub enabled: AtomicBool,
     pub keep_original: AtomicBool,
-    /// The app is closing (Quit, or an update): no file is swapped any more.
+    /// The app is closing (Quit, or an update): no file is swapped any more,
+    /// and no job is admitted. Set and cleared while holding `in_flight`.
     quitting: AtomicBool,
-    in_flight: Mutex<HashSet<PathBuf>>,
-    waiting: Mutex<HashMap<String, Job>>,
+    /// The files a job is working on, one job per file. Entries are added by
+    /// [`RenameConvert::claim`] and removed when the [`Claim`] is dropped.
+    in_flight: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Jobs waiting for the `+` window, with their claims.
+    ///
+    /// Lock order: `in_flight` and `waiting` are never held together. A
+    /// [`Claim`] locks `in_flight` when dropped, so a claim taken out of
+    /// `waiting` is dropped only after that guard is gone.
+    waiting: Mutex<HashMap<String, (Job, Claim)>>,
     watcher: OnceLock<watch::Watcher>,
-    /// How many single renames and menu copies convert at once.
+    /// How many files convert at once, single renames, menu copies and
+    /// folder conversions together.
     slots: Slots,
+    /// Single renames and menu copies waiting for a worker.
+    queue: queue::WorkQueue<Queued>,
+    /// Files refused by a full queue since the last card about it.
+    refused: std::sync::atomic::AtomicUsize,
+    /// A card about refused files is about to be shown.
+    refused_card: AtomicBool,
+    /// Successful renames in a burst, folded into one card (see `converted`).
+    burst: Mutex<Burst>,
 }
 
-/// A counting gate: a burst of renames (a script, a sync tool) converts a
-/// few at a time instead of all at once. Folder conversions have their own
-/// worker pool of the same size.
+/// Renames that finish close together share one card: the first shows on
+/// its own, the rest are counted until the burst goes quiet.
+#[derive(Default)]
+struct Burst {
+    last: Option<std::time::Instant>,
+    more: usize,
+    card_pending: bool,
+}
+
+/// Successes this close to the previous one belong to the same burst.
+const BURST_GAP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What to do with one success, given the burst so far.
+#[derive(Debug, PartialEq, Eq)]
+enum BurstStep {
+    /// Show this file's own card.
+    Show,
+    /// Count it; a summary card is already on its way.
+    Count,
+    /// Count it and start the summary card.
+    StartSummary,
+}
+
+fn burst_step(burst: &mut Burst, now: std::time::Instant) -> BurstStep {
+    let in_burst = burst
+        .last
+        .is_some_and(|t| now.saturating_duration_since(t) < BURST_GAP);
+    burst.last = Some(now);
+    if !in_burst && !burst.card_pending {
+        return BurstStep::Show;
+    }
+    burst.more += 1;
+    if burst.card_pending {
+        BurstStep::Count
+    } else {
+        burst.card_pending = true;
+        BurstStep::StartSummary
+    }
+}
+
+/// A job waiting for a pool worker, with its options and its claim.
+struct Queued {
+    job: Job,
+    options: QuickOptions,
+    claim: Claim,
+}
+
+/// At most this many single jobs wait for a worker; beyond it a rename is
+/// given its name back (fail closed) rather than queued without end.
+const MAX_QUEUED: usize = MAX_FOLDER_FILES;
+
+/// A pool worker with nothing to do for this long ends.
+const WORKER_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One job's hold on a file: while it lives, no other job takes that file.
+/// Dropping it gives the file back, on every path (done, failed, cancelled,
+/// a window that never opened). Moved, never cloned.
+struct Claim {
+    in_flight: Arc<Mutex<HashSet<PathBuf>>>,
+    path: PathBuf,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.path);
+    }
+}
+
+/// A counting gate: the whole app converts a few files at a time. Pool
+/// workers (single renames, menu copies) and folder workers each take a
+/// slot per file, so a folder conversion and a burst of renames share it.
 struct Slots {
     used: Mutex<usize>,
     freed: std::sync::Condvar,
@@ -116,6 +205,10 @@ pub struct WatchedFolder {
     pub path: String,
     /// One of the user's own folders: always watched, cannot be removed.
     pub builtin: bool,
+    /// Renames in it are heard right now. False while the folder is not
+    /// there (a USB stick that is out, a network share that is down); the
+    /// watch keeps trying and this turns true once it is back.
+    pub watching: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -126,6 +219,9 @@ pub struct QuickJobInfo {
     pub family: String,
     /// Over 100 MB: the window asks before converting.
     pub large_bytes: Option<u64>,
+    /// `@N` in the name: the window starts its longest-side field at N.
+    /// What the window then sends is what runs (see [`confirmed_job`]).
+    pub max_size: Option<u32>,
     /// What the engine lets the user set for this target; the window shows
     /// the ones marked `quick`.
     pub options: Vec<&'static crate::core::conversion::options::OptionSpec>,
@@ -144,15 +240,20 @@ impl RenameConvert {
             }
         }
         let _ = KNOWN_EXTENSIONS.set(known);
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
         Arc::new(Self {
             registry,
             enabled: AtomicBool::new(true),
             keep_original: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
-            in_flight: Mutex::new(HashSet::new()),
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
             waiting: Mutex::new(HashMap::new()),
             watcher: OnceLock::new(),
-            slots: Slots::new(std::thread::available_parallelism().map_or(4, |n| n.get())),
+            slots: Slots::new(workers),
+            queue: queue::WorkQueue::new(workers, MAX_QUEUED, WORKER_IDLE),
+            refused: std::sync::atomic::AtomicUsize::new(0),
+            refused_card: AtomicBool::new(false),
+            burst: Mutex::new(Burst::default()),
         })
     }
 
@@ -167,7 +268,10 @@ impl RenameConvert {
             .name("zc-rename-convert".into())
             .spawn(move || {
                 for event in rx {
-                    if this.enabled.load(Ordering::Relaxed) {
+                    // While quitting, a rename is left as it is, as if the
+                    // app were already closed.
+                    if this.enabled.load(Ordering::Relaxed) && !this.quitting.load(Ordering::SeqCst)
+                    {
                         this.handle(&app, event);
                     }
                 }
@@ -183,6 +287,16 @@ impl RenameConvert {
         if !rule::may_need_sniff(&event.old, &event.new, |id| self.known(id)) {
             return;
         }
+        // Nothing is left under the new name: there is nothing to convert or
+        // give back. This is usually ZeroConverter's own swap after a
+        // conversion (`b.webp` back to `b.png`, then into the Recycle Bin)
+        // seen after the bin took it. Checked before the read retries: in a
+        // burst of hundreds, waiting on each missing file held up every
+        // rename behind them for a minute or more.
+        if is_gone(&event.new) {
+            debug(&format!("event {:?} gone; ignored", event));
+            return;
+        }
         // Explorer or antivirus may still hold the file for a moment after the rename.
         let content = retry_read(
             SNIFF_ATTEMPTS,
@@ -195,6 +309,11 @@ impl RenameConvert {
         });
         let admitted_id = apply::capture_identity(&event.new);
         debug(&format!("event {:?} content={content:?}", event));
+        // Taken away while it was being read.
+        if content == rule::Content::Unreadable && is_gone(&event.new) {
+            debug("gone before it could be read; ignored");
+            return;
+        }
         let decision = rule::decide(
             &event.old,
             &event.new,
@@ -265,17 +384,77 @@ impl RenameConvert {
                     Some(event.at),
                     Some(admitted_id),
                 );
-                if !self.in_flight.lock().unwrap().insert(job.current.clone()) {
+                // Another job has this file, or the app is closing.
+                let Some(claim) = self.claim(&job.current) else {
                     return;
-                }
+                };
                 // Over 100 MB the options window doubles as the question.
                 if modifiers.ask_options || large_input(&job.current).is_some() {
-                    let id = uuid::Uuid::new_v4().simple().to_string();
-                    self.waiting.lock().unwrap().insert(id.clone(), job);
-                    open_quick_window(app, &id);
+                    self.ask(app, job, claim);
                 } else {
-                    self.spawn(app.clone(), job, QuickOptions::default());
+                    self.spawn(app.clone(), job, QuickOptions::default(), claim);
                 }
+            }
+        }
+    }
+
+    /// Takes `path` for one job. `None` when another job has it, or once the
+    /// app is quitting (read under the same lock `shut_down` sets it under).
+    fn claim(&self, path: &Path) -> Option<Claim> {
+        let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if self.quitting.load(Ordering::SeqCst) || !in_flight.insert(path.to_path_buf()) {
+            return None;
+        }
+        Some(Claim {
+            in_flight: Arc::clone(&self.in_flight),
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Parks a job for the `+` window. Refused once the app is quitting
+    /// (checked under the `waiting` lock, which `shut_down` drains after
+    /// setting `quitting`): the job and its claim come back to the caller,
+    /// after the guard is gone.
+    #[allow(clippy::result_large_err)] // The job comes back only on the Quit path.
+    fn park(&self, job: Job, claim: Claim) -> Result<String, (Job, Claim)> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let refused = {
+            let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            if self.quitting.load(Ordering::SeqCst) {
+                Some((job, claim))
+            } else {
+                waiting.insert(id.clone(), (job, claim));
+                None
+            }
+        };
+        match refused {
+            Some(back) => Err(back),
+            None => Ok(id),
+        }
+    }
+
+    /// Takes a parked job out of the waiting list. The guard is gone when
+    /// this returns, before the caller can drop the claim. (Callers must not
+    /// write `if let Some(..) = self.waiting.lock()...`: in this edition the
+    /// guard would live through the whole block.)
+    fn unpark(&self, id: &str) -> Option<(Job, Claim)> {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+    }
+
+    /// Parks the job and opens the `+` window for it. When the app is
+    /// closing the file gets its name back instead.
+    fn ask(self: &Arc<Self>, app: &AppHandle, job: Job, claim: Claim) {
+        match self.park(job, claim) {
+            Ok(id) => self.open_quick_window(app, &id),
+            Err((job, claim)) => {
+                // No wait for Explorer's notice: the app is closing.
+                if !job.from_menu && apply::restore_verified(&job) {
+                    shell_notice::file_restored(&job.current, &job.original);
+                }
+                drop(claim);
             }
         }
     }
@@ -338,6 +517,22 @@ impl RenameConvert {
             .to_string_lossy()
             .into_owned();
         let upper = plan.target.to_uppercase();
+        if let Some((title, body)) = folder_refusal(&plan) {
+            // Nothing is planned, so nothing goes to the Recycle Bin.
+            let body = if folder == event.old {
+                tr(
+                    body,
+                    &[
+                        ("name", &name),
+                        ("plain", &format!("{name}.{}", plan.target)),
+                    ],
+                )
+            } else {
+                tr("rename.stillNamed", &[("name", &base_name(&folder))])
+            };
+            notify(app, Tone::Warning, &tr(title, &[]), &body);
+            return;
+        }
 
         let Some(FolderPlan {
             jobs,
@@ -459,7 +654,8 @@ impl RenameConvert {
                 .min(jobs.len())
         };
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let (done, failed, not_binned, stopped, no_ffmpeg) = (
+        let (done, failed, not_binned, stopped, no_ffmpeg, busy) = (
+            std::sync::atomic::AtomicUsize::new(0),
             std::sync::atomic::AtomicUsize::new(0),
             std::sync::atomic::AtomicUsize::new(0),
             std::sync::atomic::AtomicUsize::new(0),
@@ -471,12 +667,22 @@ impl RenameConvert {
                 scope.spawn(|| loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(job) = jobs.get(i) else { break };
-                    self.in_flight.lock().unwrap().insert(job.current.clone());
+                    // A file another job is converting is left to it; once
+                    // the app is quitting nothing more starts.
+                    let Some(claim) = self.claim(&job.current) else {
+                        let counter = if self.stopped() { &stopped } else { &busy };
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    };
+                    // One budget for the whole app: single jobs and every
+                    // folder share the same slots.
+                    let slot = self.slots.take(|| self.stopped());
                     let result =
                         apply::run_unless(job, &self.registry, &QuickOptions::default(), &|| {
                             self.stopped()
                         });
-                    self.in_flight.lock().unwrap().remove(&job.current);
+                    drop(slot);
+                    drop(claim);
                     let counter = match &result {
                         Ok(d) => {
                             if !keep && !d.original_recycled {
@@ -501,12 +707,38 @@ impl RenameConvert {
             not_binned: not_binned.into_inner(),
             stopped: stopped.into_inner(),
             no_ffmpeg: no_ffmpeg.into_inner(),
+            busy: busy.into_inner(),
         }
     }
 
-    fn spawn(self: &Arc<Self>, app: AppHandle, job: Job, options: QuickOptions) {
-        let this = Arc::clone(self);
-        std::thread::spawn(move || {
+    /// Hands a job to the worker pool: a fixed number of threads, however
+    /// many files arrive at once. A full queue gives the file its name back.
+    fn spawn(self: &Arc<Self>, app: AppHandle, job: Job, options: QuickOptions, claim: Claim) {
+        let run: queue::Run<Queued> = {
+            let (this, app) = (Arc::clone(self), app.clone());
+            Arc::new(move |queued| this.run_job(&app, queued))
+        };
+        let queued = Queued {
+            job,
+            options,
+            claim,
+        };
+        if let Err(refused) = self.queue.push(queued, &run, &queue::spawn_thread) {
+            self.refuse_queued(&app, refused);
+        }
+    }
+
+    /// Runs one job on a pool worker and shows its card.
+    fn run_job(&self, app: &AppHandle, queued: Queued) {
+        let Queued {
+            job,
+            options,
+            claim,
+        } = queued;
+        let this = self;
+        {
+            // Held until the job is over, whatever way it ends.
+            let _claim = claim;
             let from = job
                 .original
                 .file_name()
@@ -523,7 +755,9 @@ impl RenameConvert {
             };
             // Waits its turn in a burst; a stop while waiting skips the wait.
             let _slot = this.slots.take(stop);
-            let result = apply::run_outcome(&job, &this.registry, &options, &stop);
+            let result = outcome_or_name_back(&job, || {
+                apply::run_outcome(&job, &this.registry, &options, &stop)
+            });
             if let Err(ref failure) = result {
                 if failure.restored && !menu && !this.quitting.load(Ordering::Relaxed) {
                     shell_notice::file_restored(&job.current, &job.original);
@@ -546,16 +780,15 @@ impl RenameConvert {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned();
-                    notify(
-                        &app,
-                        Tone::Success,
+                    this.converted(
+                        app,
                         &format!("{from} → {to}"),
                         &success_card_body(job.keep_original, &done),
                     );
                 }
                 Err(failure) => match failure.error {
                     AppError::Cancelled => notify(
-                        &app,
+                        app,
                         Tone::Warning,
                         &tr("rename.notConvertedTitle", &[]),
                         &tr(
@@ -577,9 +810,9 @@ impl RenameConvert {
                         ),
                     ),
                     e if needs_ffmpeg(&e) => {
-                        crate::tray::open_settings(&app, "video");
+                        crate::tray::open_settings(app, "video");
                         notify(
-                            &app,
+                            app,
                             Tone::Warning,
                             &tr("rename.ffmpegTitle", &[]),
                             &join_sentences(&[
@@ -602,7 +835,7 @@ impl RenameConvert {
                             String::new()
                         };
                         notify(
-                            &app,
+                            app,
                             Tone::Failure,
                             &tr("rename.failedTitle", &[]),
                             &join_sentences(&[
@@ -616,8 +849,87 @@ impl RenameConvert {
                     }
                 },
             }
-            this.in_flight.lock().unwrap().remove(&job.current);
-        });
+        }
+    }
+
+    /// The queue was full (thousands of renames at once): the file gets its
+    /// name back now, and one card per burst says how many did.
+    fn refuse_queued(self: &Arc<Self>, app: &AppHandle, queued: Queued) {
+        let Queued { job, claim, .. } = queued;
+        give_name_back(&job, true);
+        drop(claim);
+        self.refused.fetch_add(1, Ordering::SeqCst);
+        if self.refused_card.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (this, app) = (Arc::clone(self), app.clone());
+        let spawned = std::thread::Builder::new()
+            .name("zc-queue-full".into())
+            .spawn(move || {
+                // Let the burst end, then say it once.
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                this.refused_card.store(false, Ordering::SeqCst);
+                let count = this.refused.swap(0, Ordering::SeqCst);
+                if count > 0 {
+                    notify(
+                        &app,
+                        Tone::Warning,
+                        &tr("rename.queueFullTitle", &[]),
+                        &tr("rename.queueFullBody", &[("count", &count.to_string())]),
+                    );
+                }
+            });
+        if spawned.is_err() {
+            self.refused_card.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// One converted file. Alone it gets its own card; in a burst (many files
+    /// renamed at once) the first shows and the rest become one card that
+    /// says how many, once the burst goes quiet.
+    fn converted(&self, app: &AppHandle, title: &str, body: &str) {
+        let step = {
+            let mut burst = self.burst.lock().unwrap_or_else(|e| e.into_inner());
+            burst_step(&mut burst, std::time::Instant::now())
+        };
+        match step {
+            BurstStep::Show => notify(app, Tone::Success, title, body),
+            BurstStep::Count => {}
+            BurstStep::StartSummary => {
+                let handle = app.clone();
+                let this = state(&handle);
+                let spawned = std::thread::Builder::new()
+                    .name("zc-burst-card".into())
+                    .spawn(move || loop {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        let count = {
+                            let mut burst = this.burst.lock().unwrap_or_else(|e| e.into_inner());
+                            let quiet = burst.last.is_none_or(|t| t.elapsed() >= BURST_GAP);
+                            if !quiet {
+                                continue;
+                            }
+                            burst.card_pending = false;
+                            std::mem::take(&mut burst.more)
+                        };
+                        if count > 0 {
+                            notify(
+                                &handle,
+                                Tone::Success,
+                                &tr("rename.burstDoneTitle", &[("count", &count.to_string())]),
+                                &tr("rename.burstDoneBody", &[]),
+                            );
+                        }
+                        break;
+                    });
+                if spawned.is_err() {
+                    let mut burst = self.burst.lock().unwrap_or_else(|e| e.into_inner());
+                    burst.card_pending = false;
+                    burst.more = 0;
+                    drop(burst);
+                    notify(app, Tone::Success, title, body);
+                }
+            }
+        }
     }
 
     /// Off, or the app is quitting: jobs that have not swapped stop.
@@ -628,42 +940,54 @@ impl RenameConvert {
     /// Before the app closes: no file is swapped from now on, renames waiting
     /// for the options window get their names back, and a swap already under
     /// way may finish (up to `max`).
+    ///
+    /// Every job either was admitted before `quitting` was set (and is
+    /// drained here or finishes on its own) or sees it and is refused: a
+    /// claim reads it under `in_flight`, a park under `waiting`, and the two
+    /// locks are never held together.
     pub fn shut_down(&self, max: std::time::Duration) {
-        self.quitting.store(true, Ordering::Relaxed);
-        let waiting: Vec<Job> = self
+        {
+            let _in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            self.quitting.store(true, Ordering::SeqCst);
+        }
+        let parked: Vec<(Job, Claim)> = self
             .waiting
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .drain()
-            .map(|(_, j)| j)
+            .map(|(_, parked)| parked)
             .collect();
-        for job in waiting {
-            if job
-                .admitted_id
-                .is_some_and(|fid| apply::matches_identity(&job.current, fid))
-            {
-                if let Some(at) = job.renamed_at.filter(|_| !job.from_menu) {
-                    apply::wait_for_file_notice(&job.current, at);
-                }
-                let _ = apply::restore_verified(&job);
-            }
-            self.in_flight.lock().unwrap().remove(&job.current);
+        for (job, claim) in parked {
+            give_name_back(&job, false);
+            drop(claim);
+        }
+        // Jobs that have not reached a worker do not start.
+        for Queued { job, claim, .. } in self.queue.drain() {
+            give_name_back(&job, false);
+            drop(claim);
         }
         let deadline = std::time::Instant::now() + max;
-        while !self.in_flight.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+        while !self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 
-    /// The app did not close after all (an update failed to install): files
-    /// are swapped again.
+    /// The app did not close after all (an update failed to install): jobs
+    /// are admitted and files swapped again.
     pub fn resume(&self) {
-        self.quitting.store(false, Ordering::Relaxed);
+        let _in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        self.quitting.store(false, Ordering::SeqCst);
     }
 
     pub fn quick_info(&self, id: &str) -> Option<QuickJobInfo> {
-        let waiting = self.waiting.lock().unwrap();
-        let job = waiting.get(id)?;
+        let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let (job, _) = waiting.get(id)?;
         let family = self.registry.resolve_family(&job.source);
         let options = self
             .registry
@@ -676,33 +1000,73 @@ impl RenameConvert {
             target: job.target.clone(),
             family: format!("{family:?}").to_lowercase(),
             large_bytes: large_input(&job.current),
+            max_size: job.max_size,
             options,
         })
     }
 
     pub fn quick_confirm(self: &Arc<Self>, app: &AppHandle, id: &str, mut options: QuickOptions) {
-        if let Some(job) = self.waiting.lock().unwrap().remove(id) {
-            // Pressing Convert in the window is the consent for a large file.
-            options.0.insert("confirm_large".into(), true.into());
-            self.spawn(app.clone(), job, options);
+        let parked = self.unpark(id);
+        if let Some((job, claim)) = parked {
+            let job = confirmed_job(job, &mut options);
+            self.spawn(app.clone(), job, options, claim);
         }
     }
 
     pub fn quick_cancel(&self, id: &str) {
-        if let Some(job) = self.waiting.lock().unwrap().remove(id) {
-            if job
-                .admitted_id
-                .is_some_and(|fid| apply::matches_identity(&job.current, fid))
-            {
-                if let Some(at) = job.renamed_at.filter(|_| !job.from_menu) {
-                    apply::wait_for_file_notice(&job.current, at);
+        self.cancel_parked(id);
+    }
+
+    /// Gives a parked job's file its name back (when it is still the same
+    /// file) and lets it go. Returns the name it had and whether it is back
+    /// under it; `None` when no job waits under `id`.
+    fn cancel_parked(&self, id: &str) -> Option<(String, bool)> {
+        let (job, claim) = self.unpark(id)?;
+        let restored = give_name_back(&job, true);
+        drop(claim);
+        Some((base_name(&job.original), restored))
+    }
+
+    /// The `+` window could not be opened: the file gets its name back and
+    /// a card says why. Off the calling thread, which may be the main
+    /// thread: the wait for Explorer's notice can take a second or more.
+    fn quick_window_failed(self: &Arc<Self>, app: &AppHandle, id: &str) {
+        debug(&format!("options window for {id} could not be opened"));
+        let (this, app, owned) = (Arc::clone(self), app.clone(), id.to_string());
+        let spawned = std::thread::Builder::new()
+            .name("zc-quick-failed".into())
+            .spawn(move || {
+                if let Some((title, body)) = this.window_failed_card(&owned) {
+                    notify(&app, Tone::Failure, &title, &body);
                 }
-                if apply::restore_verified(&job) && !job.from_menu {
-                    shell_notice::file_restored(&job.current, &job.original);
-                }
-            }
-            self.in_flight.lock().unwrap().remove(&job.current);
+            });
+        if spawned.is_err() {
+            // No thread to spare: give the name back here rather than never.
+            self.cancel_parked(id);
         }
+    }
+
+    /// Cancels the parked job of a window that never opened and words the
+    /// card for it.
+    fn window_failed_card(&self, id: &str) -> Option<(String, String)> {
+        let (from, restored) = self.cancel_parked(id)?;
+        Some((
+            tr("rename.failedTitle", &[]),
+            join_sentences(&[
+                tr(
+                    "rename.failedBody",
+                    &[
+                        ("from", &from),
+                        ("error", "the options window could not be opened"),
+                    ],
+                ),
+                if restored {
+                    tr("rename.nameBack", &[])
+                } else {
+                    String::new()
+                },
+            ]),
+        ))
     }
 
     fn all_folders(&self, extra: &[String]) -> Vec<PathBuf> {
@@ -713,7 +1077,9 @@ impl RenameConvert {
 
     /// The user's own folders first, then the ones they added.
     pub fn folders(&self, app: &AppHandle) -> Vec<WatchedFolder> {
+        let watching = |path: &Path| self.watcher.get().is_some_and(|w| w.is_watching(path));
         let builtin = watch::user_folders().into_iter().map(|p| WatchedFolder {
+            watching: watching(&p),
             path: p.to_string_lossy().into_owned(),
             builtin: true,
         });
@@ -721,6 +1087,7 @@ impl RenameConvert {
             .rename_folders
             .into_iter()
             .map(|path| WatchedFolder {
+                watching: watching(Path::new(&path)),
                 path,
                 builtin: false,
             });
@@ -860,15 +1227,13 @@ impl RenameConvert {
             renamed_at: None,
             admitted_id: Some(admitted_id),
         };
-        if !self.in_flight.lock().unwrap().insert(job.current.clone()) {
+        let Some(claim) = self.claim(&job.current) else {
             return;
-        }
+        };
         if large_input(&file).is_some() {
-            let id = uuid::Uuid::new_v4().simple().to_string();
-            self.waiting.lock().unwrap().insert(id.clone(), job);
-            open_quick_window(app, &id);
+            self.ask(app, job, claim);
         } else {
-            self.spawn(app.clone(), job, QuickOptions::default());
+            self.spawn(app.clone(), job, QuickOptions::default(), claim);
         }
     }
 
@@ -885,6 +1250,29 @@ impl RenameConvert {
             .and_then(|h| find_descriptor(h.format_descriptors(), target).map(|d| d.can_write))
             .unwrap_or(false)
     }
+}
+
+/// A folder rename that is not carried out, as (title, body) catalog keys.
+/// `Album.webp+`: the options window is for single files, so the folder
+/// gets its name back and nothing is converted, instead of converting every
+/// file with the standard settings without asking.
+fn folder_refusal(plan: &rule::FolderConvert) -> Option<(&'static str, &'static str)> {
+    plan.modifiers
+        .ask_options
+        .then_some(("rename.folderOptionsTitle", "rename.folderOptionsBody"))
+}
+
+/// The job as the `+` window confirmed it. Pressing Convert is the consent
+/// for a large file. The window started its longest side at the name's
+/// `@N`; when it sends a resize choice, that choice is what runs (the user
+/// may have changed or cleared the size), so `@N` no longer overrides it.
+/// A window with no resize control leaves `@N` in force.
+fn confirmed_job(mut job: Job, options: &mut QuickOptions) -> Job {
+    options.0.insert("confirm_large".into(), true.into());
+    if options.0.contains_key("resize_mode") {
+        job.max_size = None;
+    }
+    job
 }
 
 /// Whether the original file stays on disk: setting XOR `&`.
@@ -922,6 +1310,45 @@ fn quick_filter(name: &str) -> bool {
     KNOWN_EXTENSIONS
         .get()
         .is_some_and(|k| k.contains(&ext.to_ascii_lowercase()))
+}
+
+/// Runs a job's conversion. A panic in it (a decoder giving up on a hostile
+/// file) is a failure like any other: the file gets its name back when it
+/// is still the file that was admitted, and the caller's card says so.
+fn outcome_or_name_back(
+    job: &Job,
+    convert: impl FnOnce() -> Result<apply::Done, apply::Failure>,
+) -> Result<apply::Done, apply::Failure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(convert)).unwrap_or_else(|_| {
+        Err(apply::Failure {
+            error: AppError::Internal(
+                "The conversion stopped on an unexpected error, often a damaged file. Nothing was converted.".into(),
+            ),
+            restored: give_name_back(job, false),
+        })
+    })
+}
+
+/// A parked job that will not run: its file gets the name it had before the
+/// rename, when it is still the file that was admitted (after Explorer's
+/// notice, as for any rename back). `announce` tells Explorer about it.
+/// Menu copies never changed a name. Returns whether the name is back.
+fn give_name_back(job: &Job, announce: bool) -> bool {
+    if job.from_menu
+        || !job
+            .admitted_id
+            .is_some_and(|fid| apply::matches_identity(&job.current, fid))
+    {
+        return false;
+    }
+    if let Some(at) = job.renamed_at {
+        apply::wait_for_file_notice(&job.current, at);
+    }
+    let restored = apply::restore_verified(job);
+    if restored && announce {
+        shell_notice::file_restored(&job.current, &job.original);
+    }
+    restored
 }
 
 /// Puts back the name a file had before the rename when `now` is still the
@@ -999,9 +1426,10 @@ fn rename_back(now: &Path, before: &Path) -> PathBuf {
     now.to_path_buf()
 }
 
-/// Every file below `root`, skipping hidden folders (ZeroConverter's own
-/// scratch folders among them) and engine or build folders. Stops just past
-/// the folder limit.
+/// Every file below `root`, skipping hidden and system entries
+/// (ZeroConverter's own scratch folders among them, and files such as
+/// Windows Media Player's hidden `Folder.jpg`) and engine or build folders.
+/// Stops just past the folder limit.
 fn folder_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -1011,7 +1439,7 @@ fn folder_files(root: &Path) -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            let hidden = skipped_entry(&entry.file_name().to_string_lossy(), attributes(&entry));
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
@@ -1029,6 +1457,29 @@ fn folder_files(root: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+
+/// A folder conversion leaves out names starting with a dot and entries
+/// Windows marks hidden or system.
+fn skipped_entry(name: &str, attributes: u32) -> bool {
+    name.starts_with('.') || attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+/// The entry's Windows attributes, from the directory listing (no extra open).
+fn attributes(entry: &std::fs::DirEntry) -> u32 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        entry.metadata().map_or(0, |m| m.file_attributes())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        0
+    }
 }
 
 /// The files a folder conversion takes on, and the ones it leaves out.
@@ -1050,6 +1501,8 @@ struct FolderCounts {
     stopped: usize,
     /// Left as they were because FFmpeg is not there yet.
     no_ffmpeg: usize,
+    /// Left to another job that was converting the same file.
+    busy: usize,
 }
 
 /// The conversion needs FFmpeg and it is not installed: the user is sent to
@@ -1072,7 +1525,10 @@ fn folder_summary(
         not_binned,
         stopped,
         no_ffmpeg,
+        busy,
     } = *c;
+    // A file another job had is skipped like one whose new name is taken.
+    let taken = taken + busy;
     let n = |v: usize| v.to_string();
     let mut parts = vec![tr_n(
         "rename.folderConverted",
@@ -1140,6 +1596,15 @@ fn retry_read<T, E>(
         }
     }
     None
+}
+
+/// True only when nothing at all is at `path` now. A file that exists but
+/// cannot be read (locked, no permission) is not gone.
+fn is_gone(path: &Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 fn base_name(path: &Path) -> String {
@@ -1232,25 +1697,46 @@ fn notify(app: &AppHandle, tone: Tone, title: &str, body: &str) {
     );
 }
 
-fn open_quick_window(app: &AppHandle, id: &str) {
-    let label = format!("quick-{id}");
-    let url = tauri::WebviewUrl::App(format!("index.html#/quick/{id}").into());
-    let app = app.clone();
-    let _ = app.clone().run_on_main_thread(move || {
-        let _ = tauri::WebviewWindowBuilder::new(&app, label, url)
-            .title("ZeroConverter")
-            // The page then fits the height to its options (QuickConvert).
-            .inner_size(380.0, 340.0)
-            .resizable(false)
-            .decorations(false)
-            .always_on_top(true)
-            // In the taskbar and Alt+Tab, so a window that lost focus can
-            // be found again; the file waits under its `+` name until then.
-            .skip_taskbar(false)
-            .center()
-            .focused(true)
-            .build();
-    });
+impl RenameConvert {
+    /// Opens the `+` window for a parked job. When it cannot be opened (the
+    /// main thread is gone, or WebView2 fails) no `Destroyed` event will
+    /// ever cancel the job, so it is cancelled here: the file gets its name
+    /// back and a card says so.
+    fn open_quick_window(self: &Arc<Self>, app: &AppHandle, id: &str) {
+        let label = format!("quick-{id}");
+        let url = tauri::WebviewUrl::App(format!("index.html#/quick/{id}").into());
+        let (this, owned) = (Arc::clone(self), id.to_string());
+        let builder_app = app.clone();
+        let queued = app.run_on_main_thread(move || {
+            if let Err(e) = build_quick_window(&builder_app, label, url) {
+                debug(&format!("options window: {e}"));
+                this.quick_window_failed(&builder_app, &owned);
+            }
+        });
+        if queued.is_err() {
+            self.quick_window_failed(app, id);
+        }
+    }
+}
+
+fn build_quick_window(
+    app: &AppHandle,
+    label: String,
+    url: tauri::WebviewUrl,
+) -> tauri::Result<tauri::WebviewWindow> {
+    tauri::WebviewWindowBuilder::new(app, label, url)
+        .title("ZeroConverter")
+        // The page then fits the height to its options (QuickConvert).
+        .inner_size(380.0, 340.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        // In the taskbar and Alt+Tab, so a window that lost focus can
+        // be found again; the file waits under its `+` name until then.
+        .skip_taskbar(false)
+        .center()
+        .focused(true)
+        .build()
 }
 
 fn format_debug_line(elapsed: std::time::Duration, msg: &str) -> String {
@@ -1273,6 +1759,36 @@ pub fn state(app: &AppHandle) -> Arc<RenameConvert> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_shows_the_first_card_and_counts_the_rest() {
+        let t0 = std::time::Instant::now();
+        let mut b = Burst::default();
+        assert_eq!(burst_step(&mut b, t0), BurstStep::Show);
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(burst_step(&mut b, t0 + ms(100)), BurstStep::StartSummary);
+        for i in 2..300u64 {
+            assert_eq!(burst_step(&mut b, t0 + ms(100 + i)), BurstStep::Count);
+        }
+        assert_eq!(b.more, 299);
+        // The summary thread takes the count and clears the flag.
+        b.card_pending = false;
+        b.more = 0;
+        // A rename long after the burst is on its own again.
+        assert_eq!(burst_step(&mut b, t0 + ms(10_000)), BurstStep::Show);
+        // Two renames far apart are each shown.
+        assert_eq!(burst_step(&mut b, t0 + ms(20_000)), BurstStep::Show);
+    }
+
+    #[test]
+    fn only_a_missing_path_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("b.png");
+        assert!(is_gone(&file));
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!is_gone(&file));
+        assert!(!is_gone(dir.path()));
+    }
 
     #[test]
     fn debug_line_prefixes_elapsed_time() {
@@ -1401,6 +1917,57 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.png", "sub/b.png"]);
+    }
+
+    #[test]
+    fn hidden_and_system_entries_are_skipped() {
+        assert!(!skipped_entry("a.png", 0));
+        assert!(!skipped_entry("a.png", 0x20), "archive is an ordinary file");
+        assert!(
+            !skipped_entry("a.png", 0x1),
+            "read-only is an ordinary file"
+        );
+        assert!(skipped_entry(".zc-123", 0));
+        assert!(skipped_entry("Folder.jpg", FILE_ATTRIBUTE_HIDDEN));
+        assert!(skipped_entry(
+            "AlbumArtSmall.jpg",
+            FILE_ATTRIBUTE_HIDDEN | 0x20
+        ));
+        assert!(skipped_entry("desktop.ini", FILE_ATTRIBUTE_SYSTEM));
+    }
+
+    /// Hidden and system files and folders stay out of a folder conversion
+    /// (Windows only: the attributes do not exist elsewhere).
+    #[cfg(windows)]
+    #[test]
+    fn folder_files_skips_hidden_and_system_entries() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for p in ["a.png", "Folder.jpg", "desktop.ini", "Secret/b.png"] {
+            let path = root.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let set = |p: &str, attrs: u32| {
+            let wide: Vec<u16> = root
+                .join(p)
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: `wide` is a NUL-terminated path that outlives the call.
+            assert_ne!(unsafe { SetFileAttributesW(wide.as_ptr(), attrs) }, 0);
+        };
+        set("Folder.jpg", FILE_ATTRIBUTE_HIDDEN);
+        set("desktop.ini", FILE_ATTRIBUTE_SYSTEM);
+        set("Secret", FILE_ATTRIBUTE_HIDDEN);
+        let names: Vec<_> = folder_files(root)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.png"]);
     }
 
     #[test]
@@ -1721,12 +2288,334 @@ mod tests {
             None,
             admitted,
         );
-        rc.in_flight.lock().unwrap().insert(cur.clone());
-        rc.waiting.lock().unwrap().insert("id1".into(), job);
+        let claim = rc.claim(&cur).unwrap();
+        let id = rc.park(job, claim).ok().unwrap();
 
-        rc.quick_cancel("id1");
+        rc.quick_cancel(&id);
         assert_eq!(std::fs::read(&cur).unwrap(), b"foreign replacement");
         assert!(!old.exists());
         assert!(!rc.in_flight.lock().unwrap().contains(&cur));
+    }
+
+    /// A `photo.png` → `photo.webp+` job, admitted (identity taken).
+    fn plus_job(rc: &RenameConvert, dir: &Path) -> Job {
+        let old = dir.join("photo.png");
+        let cur = dir.join("photo.webp+");
+        std::fs::write(&cur, b"\x89PNG\r\n\x1a\nfirst").unwrap();
+        rc.build_rename_job(
+            &old,
+            &cur,
+            "png",
+            "webp".into(),
+            rule::Modifiers {
+                ask_options: true,
+                ..Default::default()
+            },
+            &dir.join("photo.webp"),
+            None,
+            apply::capture_identity(&cur),
+        )
+    }
+
+    #[test]
+    fn one_job_per_file_and_the_claim_goes_with_the_job() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let path = Path::new("/x/a.webp");
+        let first = rc.claim(path).expect("free");
+        assert!(rc.claim(path).is_none(), "taken by the first job");
+        drop(first);
+        assert!(rc.claim(path).is_some(), "given back when dropped");
+        assert!(rc.in_flight.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn admission_is_refused_once_quitting() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        rc.shut_down(std::time::Duration::ZERO);
+        assert!(rc.claim(Path::new("/x/a.webp")).is_none());
+        // An update that failed to install opens admission again.
+        rc.resume();
+        assert!(rc.claim(Path::new("/x/a.webp")).is_some());
+    }
+
+    /// Claimed before Quit, parked after `shut_down` drained the waiting
+    /// list: the park is refused and the claim comes back, instead of a job
+    /// nobody will ever restore.
+    #[test]
+    fn a_job_parked_after_the_drain_is_not_left_waiting() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let job = plus_job(&rc, dir.path());
+        let claim = rc.claim(&job.current).unwrap();
+        rc.shut_down(std::time::Duration::ZERO);
+        let (job, claim) = rc.park(job, claim).expect_err("refused while quitting");
+        assert!(rc.waiting.lock().unwrap().is_empty());
+        drop(claim);
+        assert!(rc.in_flight.lock().unwrap().is_empty());
+        drop(job);
+    }
+
+    #[test]
+    fn shut_down_gives_parked_files_their_names_back() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let job = plus_job(&rc, dir.path());
+        let (cur, old) = (job.current.clone(), job.original.clone());
+        let claim = rc.claim(&cur).unwrap();
+        rc.park(job, claim).ok().unwrap();
+        rc.shut_down(std::time::Duration::ZERO);
+        assert!(old.exists() && !cur.exists());
+        assert!(rc.waiting.lock().unwrap().is_empty());
+        assert!(rc.in_flight.lock().unwrap().is_empty());
+    }
+
+    /// The `+` window could not be built: nothing would ever cancel the
+    /// job, so the failure does, and the file is back under its name.
+    #[test]
+    fn a_failed_window_gives_the_file_its_name_back() {
+        crate::i18n::set("en");
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let job = plus_job(&rc, dir.path());
+        let (cur, old) = (job.current.clone(), job.original.clone());
+        let claim = rc.claim(&cur).unwrap();
+        let id = rc.park(job, claim).ok().unwrap();
+
+        let (title, body) = rc.window_failed_card(&id).expect("a card");
+        assert_eq!(title, "Conversion failed");
+        assert!(body.contains("photo.png"), "{body}");
+        assert!(body.contains("The name was changed back."), "{body}");
+        assert!(old.exists() && !cur.exists());
+        assert!(rc.waiting.lock().unwrap().is_empty());
+        assert!(rc.in_flight.lock().unwrap().is_empty());
+        assert!(rc.window_failed_card(&id).is_none(), "only once");
+    }
+
+    /// A park racing Quit on another thread: every round ends (no lock-order
+    /// deadlock) with nothing parked and nothing claimed.
+    #[test]
+    fn park_racing_shut_down_never_deadlocks_or_leaks() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let job = Job {
+            current: PathBuf::from("/nowhere/a.webp+"),
+            original: PathBuf::from("/nowhere/a.png"),
+            final_path: PathBuf::from("/nowhere/a.webp"),
+            source: "png".into(),
+            target: "webp".into(),
+            keep_original: false,
+            max_size: None,
+            from_menu: false,
+            renamed_at: None,
+            admitted_id: None,
+        };
+        for round in 0..1_000 {
+            rc.resume();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let parker = {
+                let (rc, job, done) = (Arc::clone(&rc), job.clone(), done_tx.clone());
+                std::thread::spawn(move || {
+                    if let Some(claim) = rc.claim(&job.current) {
+                        if let Err(refused) = rc.park(job, claim) {
+                            drop(refused);
+                        }
+                    }
+                    let _ = done.send(());
+                })
+            };
+            let quitter = {
+                let rc = Arc::clone(&rc);
+                std::thread::spawn(move || {
+                    rc.shut_down(std::time::Duration::ZERO);
+                    let _ = done_tx.send(());
+                })
+            };
+            for _ in 0..2 {
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap_or_else(|_| panic!("round {round} did not finish"));
+            }
+            parker.join().unwrap();
+            quitter.join().unwrap();
+            // Parked before the drain (drained) or refused after it.
+            assert!(rc.waiting.lock().unwrap().is_empty(), "round {round}");
+            assert!(rc.in_flight.lock().unwrap().is_empty(), "round {round}");
+        }
+    }
+
+    /// Jobs still waiting for a worker when the app quits do not start:
+    /// their files get their names back and their claims go.
+    #[test]
+    fn queued_jobs_get_their_names_back_on_shutdown() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let job = plus_job(&rc, dir.path());
+        let (cur, old) = (job.current.clone(), job.original.clone());
+        let claim = rc.claim(&cur).unwrap();
+        let run: queue::Run<Queued> = Arc::new(|_| panic!("must not run"));
+        // No worker starts, so the job stays queued.
+        let hold = |_: Box<dyn FnOnce() + Send>| Ok(());
+        let queued = Queued {
+            job,
+            options: QuickOptions::default(),
+            claim,
+        };
+        assert!(rc.queue.push(queued, &run, &hold).is_ok());
+        rc.shut_down(std::time::Duration::ZERO);
+        assert!(old.exists() && !cur.exists());
+        assert!(rc.in_flight.lock().unwrap().is_empty());
+        assert!(rc.queue.drain().is_empty());
+    }
+
+    /// A conversion that panics fails like any other: the file gets its
+    /// name back (it is still the admitted file) and the error is typed.
+    #[test]
+    fn a_panicking_conversion_gives_the_name_back() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let job = plus_job(&rc, dir.path());
+        let (cur, old) = (job.current.clone(), job.original.clone());
+        let result = outcome_or_name_back(&job, || panic!("a decoder gave up"));
+        let Err(failure) = result else {
+            panic!("a panicking conversion must fail")
+        };
+        assert!(matches!(failure.error, AppError::Internal(_)));
+        assert!(failure.restored);
+        assert!(old.exists() && !cur.exists());
+    }
+
+    #[test]
+    fn quick_info_reports_the_size_mark() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = plus_job(&rc, dir.path());
+        job.max_size = Some(128);
+        let claim = rc.claim(&job.current).unwrap();
+        let id = rc.park(job, claim).ok().unwrap();
+        let info = rc.quick_info(&id).unwrap();
+        assert_eq!(info.max_size, Some(128));
+        assert_eq!(serde_json::to_value(&info).unwrap()["max_size"], 128);
+        rc.quick_cancel(&id);
+    }
+
+    /// A 1024 px picture renamed `photo.webp@128+`: the window starts at 128,
+    /// the user types 512, and 512 is what comes out.
+    fn window_job(dir: &Path) -> (Job, PathBuf) {
+        let current = dir.join("photo.webp@128+");
+        image::RgbaImage::from_pixel(1024, 512, image::Rgba([10, 120, 200, 255]))
+            .save_with_format(&current, image::ImageFormat::Png)
+            .unwrap();
+        let final_path = dir.join("photo.webp");
+        let job = Job {
+            current,
+            original: dir.join("photo.png"),
+            final_path: final_path.clone(),
+            source: "png".into(),
+            target: "webp".into(),
+            keep_original: false,
+            max_size: Some(128),
+            from_menu: false,
+            renamed_at: None,
+            admitted_id: None,
+        };
+        (job, final_path)
+    }
+
+    #[test]
+    fn window_size_wins_over_the_name_mark() {
+        let registry = ConverterRegistry::standard();
+        let dir = tempfile::tempdir().unwrap();
+        let (job, out) = window_job(dir.path());
+        let mut options = QuickOptions::default();
+        options.0.insert("resize_mode".into(), "fit_box".into());
+        options.0.insert("resize_width".into(), 512.into());
+        options.0.insert("resize_height".into(), 512.into());
+        let job = confirmed_job(job, &mut options);
+        assert_eq!(options.0["confirm_large"], true);
+        apply::run(&job, &registry, &options).unwrap();
+        assert_eq!(image::image_dimensions(&out).unwrap(), (512, 256));
+    }
+
+    #[test]
+    fn size_mark_stays_when_the_window_has_no_resize() {
+        let registry = ConverterRegistry::standard();
+        let dir = tempfile::tempdir().unwrap();
+        let (job, out) = window_job(dir.path());
+        let mut options = QuickOptions(serde_json::Map::new());
+        options.0.insert("quality".into(), 80.into());
+        let job = confirmed_job(job, &mut options);
+        assert_eq!(job.max_size, Some(128));
+        apply::run(&job, &registry, &options).unwrap();
+        assert_eq!(image::image_dimensions(&out).unwrap(), (128, 64));
+    }
+
+    #[test]
+    fn folder_with_options_mark_is_refused() {
+        crate::i18n::set("en");
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let old = Path::new("/p/Holiday");
+        let plan = |new: &str| {
+            rule::decide_folder(old, &Path::new("/p").join(new), |id| rc.writable(id))
+                .expect("a folder plan")
+        };
+        let (title, body) = folder_refusal(&plan("Holiday.webp+")).expect("refused");
+        assert_eq!(tr(title, &[]), "The options window is for single files");
+        assert_eq!(
+            tr(body, &[("name", "Holiday"), ("plain", "Holiday.webp")]),
+            "Holiday has its name back; nothing was converted. Rename it to Holiday.webp to convert with the standard settings."
+        );
+        for new in ["Holiday.webp", "Holiday.webp&", "Holiday.webp@512"] {
+            assert_eq!(folder_refusal(&plan(new)), None, "{new}");
+        }
+    }
+
+    #[test]
+    fn the_queue_full_card_has_its_text() {
+        crate::i18n::set("en");
+        assert_eq!(
+            tr("rename.queueFullBody", &[("count", "3")]),
+            "Names changed back without converting: 3. Rename them again in smaller groups."
+        );
+    }
+
+    /// Folder workers take the same slots as single jobs: with every slot
+    /// held, a folder conversion waits instead of adding its own threads'
+    /// worth of conversions on top.
+    #[test]
+    fn folder_and_single_jobs_share_the_budget() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.png");
+        image::RgbImage::from_pixel(16, 8, image::Rgb([10, 120, 200]))
+            .save_with_format(&file, image::ImageFormat::Png)
+            .unwrap();
+        let plan = rule::FolderConvert {
+            target: "webp".into(),
+            modifiers: rule::Modifiers::default(),
+        };
+        let FolderPlan { jobs, keep, .. } = rc.plan_folder(dir.path(), &plan).unwrap();
+        assert_eq!(jobs.len(), 1);
+
+        let held: Vec<_> = (0..rc.slots.max)
+            .map(|_| rc.slots.take(|| false).unwrap())
+            .collect();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let counts = rc.run_folder(&jobs, keep);
+                let _ = done_tx.send(counts);
+            });
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_millis(300))
+                    .is_err(),
+                "converted while every slot was taken"
+            );
+            drop(held);
+            let counts = done_rx
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("converted once a slot was free");
+            assert_eq!(counts.done, 1);
+        });
+        assert!(dir.path().join("a.webp").exists());
     }
 }

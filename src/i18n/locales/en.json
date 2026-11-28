@@ -103,7 +103,9 @@
     },
     "max_height": {
       "label": "Resolution"
-    }
+    },
+    "invalidInteger": "Enter a whole number.",
+    "invalidRange": "Enter a whole number from {{min}} to {{max}}."
   },
   "picker": {
     "optionLabel": "{{format}} output format",
@@ -118,7 +120,8 @@
     "cannotConvert": "{{name}} can't be converted to {{format}}. Pick another format or remove the file.",
     "nothingReadable": "None of these files can be read. Add images, textures, HDR or audio.",
     "skipped_one": "{{count}} file can't be read and will be skipped.",
-    "skipped_other": "{{count}} files can't be read and will be skipped."
+    "skipped_other": "{{count}} files can't be read and will be skipped.",
+    "fixOption": "An option has a value that cannot be used. Fix it to convert."
   },
   "queue": {
     "title": "Queue",
@@ -244,7 +247,9 @@
     "unpacking": "Unpacking FFmpeg",
     "compareChecksum": "Comparing the checksum",
     "progressOf": "{{done}} of {{total}}",
-    "filesOf": "{{done}} of {{total}} files"
+    "filesOf": "{{done}} of {{total}} files",
+    "formatNeedsTitle": "{{format}} needs FFmpeg",
+    "formatNeedsBody": "ZeroConverter writes {{format}} with FFmpeg, which is downloaded once ({{size}}) from {{host}}, checked against a fixed checksum and kept in the app's data folder. Everything else keeps working offline."
   },
   "quick": {
     "gone": "This conversion is no longer waiting.",
@@ -252,7 +257,8 @@
     "longestSide": "Longest side",
     "original": "Original",
     "cancel": "Cancel",
-    "convert": "Convert"
+    "convert": "Convert",
+    "loading": "Loading the options…"
   },
   "settings": {
     "title": "Settings",
@@ -324,7 +330,9 @@
     "updateCheck": "Check now",
     "updateDownloading": "Downloading…",
     "updateRetry": "Try again",
-    "updateInstall": "Download and restart"
+    "updateInstall": "Download and restart",
+    "notWatched": "Not watched right now",
+    "notWatchedTitle": "This folder cannot be watched right now: it may be missing, on a drive that is not connected, or unreachable on the network. Renames there do not convert until it is back; ZeroConverter keeps trying."
   },
   "sound": {
     "silver": "Silver",
@@ -411,7 +419,37 @@
       "folderStopped": "Left as they were because rename-to-convert was turned off: {{count}}.",
       "folderNoFfmpeg": "Left as they were because they need FFmpeg: {{count}}. Download it in the window that opened, then rename the folder again.",
       "folderLarge": "Skipped because they are over 100 MB: {{count}}. Rename them one by one.",
-      "folderTaken": "Skipped because a file with the new name exists: {{count}}."
+      "folderTaken": "Skipped because a file with the new name exists: {{count}}.",
+      "queueFullTitle": "Too many files at once",
+      "queueFullBody": "Names changed back without converting: {{count}}. Rename them again in smaller groups.",
+      "burstDoneTitle": "{{count}} more files converted",
+      "burstDoneBody": "Files renamed at the same time are ready under their new names.",
+      "folderOptionsTitle": "The options window is for single files",
+      "folderOptionsBody": "{{name}} has its name back; nothing was converted. Rename it to {{plain}} to convert with the standard settings."
+    }
+  },
+  "preflight": {
+    "icoTooLarge": "This image is {{width}}×{{height}} px. ICO holds up to {{maxWidth}}×{{maxHeight}} px: resize it to fit, or pick another format."
+  },
+  "failure": {
+    "advice": {
+      "Io": "The file or folder could not be read or written. Check that the file is still there and that the folder can be written to.",
+      "Format": "This file could not be recognised. It may be damaged or in a format the app cannot read.",
+      "Decode": "The conversion did not finish. The file may be damaged; nothing was saved.",
+      "Validation": "This conversion was refused before it started. Check the options for this format and try again.",
+      "Internal": "Something went wrong inside the app. Try again; if it keeps happening, report it with the details below."
+    },
+    "kind": {
+      "Io": "Reading or writing files",
+      "Format": "File not recognised",
+      "Decode": "Conversion",
+      "Validation": "Options or route refused",
+      "Internal": "Internal"
+    },
+    "stage": {
+      "Validate": "Checking the request",
+      "Plan": "Preparing",
+      "Execute": "Converting"
     }
   }
 }

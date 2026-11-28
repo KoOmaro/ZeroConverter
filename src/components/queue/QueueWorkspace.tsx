@@ -32,6 +32,8 @@ interface QueueWorkspaceProps {
   query?: string;
   /** FFmpeg consent / download for the first video job. */
   videoEngine?: VideoEngineState | null;
+  /** The audio format the FFmpeg question names when no video needs it. */
+  videoEngineFormat?: string | null;
   onAnswerVideoEngine?: (agreed: boolean) => void;
   onCancelVideoEngine?: () => void;
   /** Why the last action failed, until dismissed. */
@@ -85,6 +87,7 @@ export const QueueWorkspace: React.FC<QueueWorkspaceProps> = ({
   isSubmitting,
   query = "",
   videoEngine = null,
+  videoEngineFormat = null,
   onAnswerVideoEngine = () => {},
   onCancelVideoEngine = () => {},
   error = null,
@@ -92,6 +95,11 @@ export const QueueWorkspace: React.FC<QueueWorkspaceProps> = ({
 }) => {
   const { t } = useTranslation();
   const notice = error ? <ErrorNotice message={error} onDismiss={onDismissError} /> : null;
+  // The FFmpeg question must stay answerable whatever the list shows (even
+  // after the last file was removed while it was open).
+  const engineCard = videoEngine ? (
+    <VideoEngineCard state={videoEngine} format={videoEngineFormat} onAnswer={onAnswerVideoEngine} onCancel={onCancelVideoEngine} />
+  ) : null;
   const hasJobs = jobs.length > 0;
   const hasPending = pendingFiles.length > 0;
   const isEmpty = !hasJobs && !hasPending && !isSubmitting;
@@ -108,8 +116,9 @@ export const QueueWorkspace: React.FC<QueueWorkspaceProps> = ({
   if (isEmpty) {
     return (
       <main className="shell-main flex flex-col overflow-hidden relative">
-        <QueueHeader summary={summary} pendingFiles={pendingFiles} onClearAll={onClearAll} onResetBatch={onResetBatch} />
+        <QueueHeader summary={summary} pendingFiles={pendingFiles} onClearAll={onClearAll} onResetBatch={onResetBatch} isSubmitting={isSubmitting} />
         {notice}
+        {engineCard}
         <div className="flex-1 overflow-y-auto">
           <EmptyWorkspace onSelectFiles={onAddFiles} isDragging={isDragging} />
         </div>
@@ -121,8 +130,9 @@ export const QueueWorkspace: React.FC<QueueWorkspaceProps> = ({
   if (isSubmitting && !hasJobs && !hasPending) {
     return (
       <main className="shell-main flex flex-col overflow-hidden relative">
-        <QueueHeader summary={summary} pendingFiles={pendingFiles} onClearAll={onClearAll} onResetBatch={onResetBatch} onAddFiles={onAddFiles} />
+        <QueueHeader summary={summary} pendingFiles={pendingFiles} onClearAll={onClearAll} onResetBatch={onResetBatch} onAddFiles={onAddFiles} isSubmitting={isSubmitting} />
         {notice}
+        {engineCard}
         <div className="flex-1 flex flex-col items-center justify-center text-center" role="status" aria-live="polite">
           <div className="mb-4 h-6 w-6 animate-spin rounded-full border-2 border-border-strong border-t-transparent"></div>
           <h3 className="text-[13px] font-medium text-text-primary">{t("queue.starting")}</h3>
@@ -135,13 +145,11 @@ export const QueueWorkspace: React.FC<QueueWorkspaceProps> = ({
   // ─── Active Content ───
   return (
     <main className="shell-main flex flex-col overflow-hidden relative">
-      <QueueHeader summary={summary} pendingFiles={pendingFiles} onClearAll={onClearAll} onResetBatch={onResetBatch} onAddFiles={onAddFiles} />
+      <QueueHeader summary={summary} pendingFiles={pendingFiles} onClearAll={onClearAll} onResetBatch={onResetBatch} onAddFiles={onAddFiles} isSubmitting={isSubmitting} />
 
       {notice}
 
-      {videoEngine && (
-        <VideoEngineCard state={videoEngine} onAnswer={onAnswerVideoEngine} onCancel={onCancelVideoEngine} />
-      )}
+      {engineCard}
 
       {noMatches && (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center" role="status">
@@ -161,6 +169,7 @@ export const QueueWorkspace: React.FC<QueueWorkspaceProps> = ({
               onSelect={onSelectPending}
               onRemove={onRemoveFile}
               onAddFiles={onAddFiles}
+              removeDisabled={isSubmitting}
             />
           </div>
         )}

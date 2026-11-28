@@ -1,5 +1,4 @@
 use crate::app_error::AppError;
-use image::ImageReader;
 use std::path::Path;
 
 /// Maximum allowed image pixel count before full decode.
@@ -48,19 +47,15 @@ pub fn dimensions_from_pair(width: u32, height: u32) -> ImageDimensions {
 /// Does NOT enforce the pixel budget — huge images will succeed here.
 /// Returns an error only if the file cannot be opened or dimensions cannot be read.
 pub fn read_image_dimensions(path: &Path) -> Result<ImageDimensions, AppError> {
-    // Format modules read their own headers; the image crate handles the rest.
-    if let Some(module) = crate::handlers::image::formats::sniff_file(path) {
-        let (width, height) = (module.dimensions)(path)?;
-        return Ok(dimensions_from_pair(width, height));
-    }
-
-    let reader = ImageReader::open(path)
+    std::fs::File::open(path)
         .map_err(|e| AppError::Io(format!("Failed to open image for bounds check: {}", e)))?;
-
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(|e| AppError::Probe(format!("Failed to read image dimensions: {}", e)))?;
-
+    // The module whose signature the file carries reads its header. There
+    // is no guess from the extension: what no module claims is not read
+    // here, as it is not decoded later (`formats::decode_file`).
+    let module = crate::handlers::image::formats::sniff_file(path).ok_or_else(|| {
+        AppError::Probe("Unsupported or unknown image format signature".to_string())
+    })?;
+    let (width, height) = (module.dimensions)(path)?;
     Ok(dimensions_from_pair(width, height))
 }
 
