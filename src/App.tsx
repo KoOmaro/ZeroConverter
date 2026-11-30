@@ -221,6 +221,8 @@ function App() {
         applySuggestion={converter.applySuggestion}
         overwrite={converter.overwrite}
         setOverwrite={converter.setOverwrite}
+        recycleOriginal={converter.recycleOriginal}
+        setRecycleOriginal={converter.setRecycleOriginal}
         collapsed={railCollapsed}
         onToggleCollapsed={toggleRail}
         onSubmit={converter.submitBatch}

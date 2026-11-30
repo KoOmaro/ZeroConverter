@@ -60,10 +60,19 @@ pub struct ConversionRequest {
 }
 
 impl ConversionRequest {
-    /// "Overwrite existing files": the one place the flag is read.
+    /// "Overwrite existing outputs": the one place the flag is read.
     pub fn overwrite(&self) -> bool {
         self.options
             .get("overwrite")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// "Send the original to the Recycle Bin": recycle the source file once
+    /// the converted output is safely committed on disk.
+    pub fn recycle_original(&self) -> bool {
+        self.options
+            .get("recycle_original")
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
     }

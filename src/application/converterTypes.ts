@@ -118,6 +118,7 @@ export interface JobRequestSnapshot {
   output_path: string;
   output_format: string;
   overwrite: boolean;
+  recycle_original?: boolean;
   /** The format options the job ran with, keyed as the engine declares them. */
   [option: string]: OptionValue | undefined;
 }
@@ -146,6 +147,7 @@ export interface BatchItemRequest {
   output_folder: string | null;
   output_format: string;
   overwrite: boolean;
+  recycle_original?: boolean;
   /** The user agreed to convert a file over 100 MB. */
   confirm_large?: boolean;
   /** Format options from `requestOptions`, sent as top-level fields. */

@@ -141,7 +141,7 @@ where
 
 /// True when both paths name the same file on disk (case, `..` and
 /// links resolved where the files exist).
-fn is_same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a

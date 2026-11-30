@@ -38,11 +38,17 @@ fn default_job_concurrency() -> usize {
         .max(2)
 }
 
+/// Disposes of a source file after its conversion succeeds and no other job
+/// still needs it. Production wires the OS Recycle Bin; tests delete the temp
+/// file directly so test runs never fill the user's Recycle Bin.
+pub type Recycler = Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
+
 pub struct JobManager {
     jobs: Mutex<HashMap<String, ConversionJob>>,
     cancellation_tokens: Mutex<HashMap<String, CancellationToken>>,
     /// Each active job's input, held so nothing can replace it meanwhile.
     input_guards: Mutex<HashMap<String, zero_fs::InputGuard>>,
+    recycler: Recycler,
     concurrency_semaphore: Arc<Semaphore>,
     memory_semaphore: Arc<Semaphore>,
     memory_budget_mib: u32,
@@ -51,11 +57,19 @@ pub struct JobManager {
 
 impl JobManager {
     pub fn new(broadcaster: Arc<JobBroadcaster>) -> Self {
+        Self::with_recycler(
+            broadcaster,
+            Arc::new(|path| std::fs::remove_file(path).map_err(|e| e.to_string())),
+        )
+    }
+
+    pub fn with_recycler(broadcaster: Arc<JobBroadcaster>, recycler: Recycler) -> Self {
         let memory_budget_mib = admission::configured_memory_mib();
         Self {
             jobs: Mutex::new(HashMap::new()),
             cancellation_tokens: Mutex::new(HashMap::new()),
             input_guards: Mutex::new(HashMap::new()),
+            recycler,
             concurrency_semaphore: Arc::new(Semaphore::new(default_job_concurrency())),
             memory_semaphore: Arc::new(Semaphore::new(memory_budget_mib as usize)),
             memory_budget_mib,
@@ -173,19 +187,43 @@ impl JobManager {
         batch_id: Option<String>,
     ) -> String {
         let id = Uuid::new_v4().to_string();
-        if let Some(guard) = zero_fs::InputGuard::hold(std::path::Path::new(&request.input_path)) {
-            self.input_guards.lock().unwrap().insert(id.clone(), guard);
-        }
+        let guard = zero_fs::InputGuard::hold(std::path::Path::new(&request.input_path));
         let mut job = ConversionJob::new(id.clone(), request);
         job.batch_id = batch_id;
-        let mut jobs = self.jobs.lock().unwrap();
-        jobs.insert(id.clone(), job);
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            jobs.insert(id.clone(), job);
+            if let Some(guard) = guard {
+                self.input_guards.lock().unwrap().insert(id.clone(), guard);
+            }
+        }
         // Create before submit_batch spawns: cancel_job must work in Queued.
         self.cancellation_tokens
             .lock()
             .unwrap()
             .insert(id.clone(), CancellationToken::new());
         id
+    }
+
+    /// Releases this job's input guard and, if no other queued or running job
+    /// still reads the same input file, returns the path and recycler so the
+    /// caller can send the source to the Recycle Bin off the async runtime.
+    pub fn take_recyclable_input(&self, id: &str) -> Option<(std::path::PathBuf, Recycler)> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let input = {
+            let job = jobs.get_mut(id)?;
+            job.input_released = true;
+            job.request.input_path.clone()
+        };
+        self.input_guards.lock().unwrap().remove(id);
+        let key = input.to_lowercase().replace('\\', "/");
+        let still_needed = jobs.values().any(|other| {
+            other.id != id
+                && !other.status.is_terminal()
+                && !other.input_released
+                && other.request.input_path.to_lowercase().replace('\\', "/") == key
+        });
+        (!still_needed).then(|| (std::path::PathBuf::from(input), Arc::clone(&self.recycler)))
     }
 
     pub fn get_job(&self, id: &str) -> Option<ConversionJob> {

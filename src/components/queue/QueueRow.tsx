@@ -2,7 +2,7 @@ import React from "react";
 import { JobStatusDto, AppCapabilitiesDto } from "../../application/converterTypes";
 import { Check, FolderOpen } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useThumbnail } from "../../application/thumbnailService";
+import { getCachedThumbnail, useThumbnail } from "../../application/thumbnailService";
 import { failureKeys } from "../../application/failureText.mjs";
 
 interface QueueRowProps {
@@ -35,14 +35,21 @@ const QueueRowInner: React.FC<QueueRowProps> = ({
   const { t } = useTranslation();
   const fileName = job.request.input_path.split(/[\\/]/).pop() || job.id;
   const inputExtension = job.request.input_path.split(/[\\/]/).pop()?.split(".").pop()?.toLowerCase() ?? "";
-  const isImage = capabilities.families.find(f => f.family === "image")?.descriptors.some(d =>
+  const imageFamily = capabilities.families.find(f => f.family === "image");
+  const isImage = imageFamily?.descriptors.some(d =>
     d.can_read && [d.canonical_extension, ...d.aliases].some(ext => ext.toLowerCase() === inputExtension)
+  ) ?? false;
+  const readableOutput = imageFamily?.descriptors.some(d =>
+    d.id === job.request.output_format && d.can_read && d.can_write
   ) ?? false;
 
   const thumbnailPath = React.useMemo(() => {
+    if (job.status === "Completed" && job.result?.output_path && readableOutput && !getCachedThumbnail(job.request.input_path)) {
+      return job.result.output_path;
+    }
     if (!isImage) return undefined;
     return job.request.input_path;
-  }, [isImage, job.request.input_path]);
+  }, [isImage, readableOutput, job.status, job.result?.output_path, job.request.input_path]);
 
   const thumbnail = useThumbnail(thumbnailPath);
 

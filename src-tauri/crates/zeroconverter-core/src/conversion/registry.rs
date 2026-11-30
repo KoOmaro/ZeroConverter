@@ -739,12 +739,20 @@ mod tests {
     #[test]
     fn request_keys_and_malformed_options_survive_the_projection() {
         let options = serde_json::json!({
-            "overwrite": true, "confirm_large": true, "quality": 0, "unknown": 1
+            "overwrite": true,
+            "recycle_original": true,
+            "confirm_large": true,
+            "quality": 0,
+            "unknown": 1
         });
         let projected = crate::conversion::options::declared_only(&options, &[]);
         assert_eq!(
             projected,
-            serde_json::json!({ "overwrite": true, "confirm_large": true })
+            serde_json::json!({
+                "overwrite": true,
+                "recycle_original": true,
+                "confirm_large": true
+            })
         );
         // Not an object: passed on as it is, so the family reports it.
         let odd = serde_json::json!([1, 2]);

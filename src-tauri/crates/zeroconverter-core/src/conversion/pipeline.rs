@@ -239,8 +239,11 @@ impl ConversionPipeline {
         }
         .await;
 
-        // 7. Post-Execute: attach input and output sizes
-        let result = result.map(|(mut res, input_int, _req)| {
+        // 7. Post-Execute: attach input and output sizes, then recycle the
+        // source file if requested (only after the output is verified on disk
+        // and this job's InputGuard is released).
+        let mut recycle_req: Option<(String, String)> = None;
+        let result = result.map(|(mut res, input_int, req)| {
             if res.success {
                 res.input_integrity = Some(input_int);
                 res.output_integrity = res
@@ -248,11 +251,30 @@ impl ConversionPipeline {
                     .as_ref()
                     .and_then(|p| std::fs::metadata(p).ok())
                     .map(|m| crate::conversion::types::FileIntegrityDto { byte_size: m.len() });
+                if req.recycle_original() {
+                    if let Some(out) = res.output_path.clone() {
+                        recycle_req = Some((req.input_path, out));
+                    }
+                }
             }
             res
         });
 
-        // 7. Finalize State
+        if let Some((input_path, output_path)) = recycle_req {
+            let in_p = Path::new(&input_path);
+            let out_p = Path::new(&output_path);
+            if out_p.is_file() && !crate::conversion::output_naming::is_same_file(in_p, out_p) {
+                if let Some((recyclable_input, recycler)) = manager.take_recyclable_input(&job_id) {
+                    let _ = run_blocking(move || {
+                        let _ = recycler(&recyclable_input);
+                        Ok(())
+                    })
+                    .await;
+                }
+            }
+        }
+
+        // 8. Finalize State
         match &result {
             Ok(res) => {
                 manager.finalize_job(&job_id, res.clone())?;

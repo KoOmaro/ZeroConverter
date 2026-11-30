@@ -4,6 +4,7 @@ import { migrateLegacySettings, type OptionValues } from './outputOptions.mjs';
 export interface AppSettings {
   format: string;
   overwrite: boolean;
+  recycleOriginal: boolean;
   outputDirectory: string | null;
   familyFormats: Record<string, string>;
   /** Format options the user chose, per scope (see outputOptions.mjs). */
@@ -13,6 +14,7 @@ export interface AppSettings {
 const DEFAULT_SETTINGS: AppSettings = {
   format: "",
   overwrite: false,
+  recycleOriginal: false,
   outputDirectory: null,
   // Format preferences are populated only after loading core capabilities.
   familyFormats: {},

@@ -205,9 +205,9 @@ impl Serialize for OptionSpec {
 }
 
 /// Keys every request may carry whatever the target: they belong to the job
-/// (`ConversionRequest::overwrite`, `ConversionRequest::large_confirmed`),
-/// not to an encoder.
-pub const REQUEST_KEYS: &[&str] = &["overwrite", "confirm_large"];
+/// (`ConversionRequest::overwrite`, `ConversionRequest::recycle_original`,
+/// `ConversionRequest::large_confirmed`), not to an encoder.
+pub const REQUEST_KEYS: &[&str] = &["overwrite", "recycle_original", "confirm_large"];
 
 /// The options with only the keys `specs` declares, plus [`REQUEST_KEYS`].
 /// A key the target does not declare is ignored, as documented, instead of

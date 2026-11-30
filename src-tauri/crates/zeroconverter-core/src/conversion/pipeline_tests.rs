@@ -1010,3 +1010,155 @@ fn consent_lets_a_large_file_through_and_small_files_never_ask() {
     );
     assert!(!no.large_confirmed());
 }
+
+#[tokio::test]
+async fn recycle_original_disposes_source_only_after_output_is_written() {
+    let (pipeline, manager) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("photo.wav");
+    std::fs::write(&input, b"RIFF-mock-source").unwrap();
+    let output = dir.path().join("photo.mp3");
+
+    let req = make_request(
+        AssetFamily::Audio,
+        &input,
+        &output,
+        "mp3",
+        Some(serde_json::json!({ "recycle_original": true })),
+    );
+    let job_id = manager.create_job(req.clone());
+    manager.update_status(&job_id, JobStatus::Pending).unwrap();
+
+    let res = pipeline
+        .run(
+            req,
+            job_id.clone(),
+            manager.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert!(res.success);
+    assert!(output.is_file(), "converted output must remain on disk");
+    assert!(
+        !input.exists(),
+        "source file must be recycled after output is safely committed"
+    );
+    assert_eq!(
+        manager.get_job(&job_id).unwrap().status,
+        JobStatus::Completed
+    );
+}
+
+#[tokio::test]
+async fn recycle_original_keeps_source_when_conversion_fails() {
+    struct FailingHandler;
+    impl ConverterHandler for FailingHandler {
+        fn format_descriptors(&self) -> &'static [FormatDescriptor] {
+            MOCK_PIPELINE_DESCRIPTORS
+        }
+        fn probe(&self, _path: &Path) -> Result<InputFormat, AppError> {
+            Ok(InputFormat("wav".to_string()))
+        }
+        fn capabilities(&self) -> Vec<ConversionCapability> {
+            vec![]
+        }
+        fn validate(&self, _request: &ConversionRequest) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn execute(&self, _request: &ConversionRequest) -> Result<ConversionResult, AppError> {
+            Err(AppError::Execute("encoder failed".into()))
+        }
+    }
+
+    let mut registry = ConverterRegistry::new();
+    registry.register(AssetFamily::Audio, Arc::new(FailingHandler));
+    let pipeline = ConversionPipeline::new(Arc::new(registry));
+    let broadcaster = Arc::new(JobBroadcaster::new(Box::new(|_| serde_json::Value::Null)));
+    let manager = Arc::new(JobManager::new(broadcaster));
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("keep_me.wav");
+    std::fs::write(&input, b"precious-original").unwrap();
+    let output = dir.path().join("keep_me.mp3");
+
+    let req = make_request(
+        AssetFamily::Audio,
+        &input,
+        &output,
+        "mp3",
+        Some(serde_json::json!({ "recycle_original": true })),
+    );
+    let job_id = manager.create_job(req.clone());
+    manager.update_status(&job_id, JobStatus::Pending).unwrap();
+
+    let res = pipeline
+        .run(
+            req,
+            job_id.clone(),
+            manager.clone(),
+            CancellationToken::new(),
+        )
+        .await;
+
+    assert!(res.is_err());
+    assert!(
+        input.is_file(),
+        "failed conversion must never recycle the source file"
+    );
+}
+
+#[tokio::test]
+async fn recycle_original_waits_for_other_active_jobs_sharing_the_same_source() {
+    let (pipeline, manager) = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("shared.wav");
+    std::fs::write(&input, b"shared-source").unwrap();
+    let out1_dir = dir.path().join("out1");
+    let out2_dir = dir.path().join("out2");
+    std::fs::create_dir_all(&out1_dir).unwrap();
+    std::fs::create_dir_all(&out2_dir).unwrap();
+
+    let req1 = make_request(
+        AssetFamily::Audio,
+        &input,
+        &out1_dir.join("shared.mp3"),
+        "mp3",
+        Some(serde_json::json!({ "recycle_original": true })),
+    );
+    let req2 = make_request(
+        AssetFamily::Audio,
+        &input,
+        &out2_dir.join("shared.mp3"),
+        "mp3",
+        Some(serde_json::json!({ "recycle_original": true })),
+    );
+
+    let job1 = manager.create_job(req1.clone());
+    let job2 = manager.create_job(req2.clone());
+
+    // Job 1 finishes while Job 2 is still Queued: source must stay intact for Job 2.
+    manager.update_status(&job1, JobStatus::Pending).unwrap();
+    pipeline
+        .run(req1, job1, manager.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        input.is_file(),
+        "source must remain on disk while job2 still needs it"
+    );
+
+    // Job 2 runs and finishes: now both outputs exist and the source is recycled.
+    manager.update_status(&job2, JobStatus::Pending).unwrap();
+    pipeline
+        .run(req2, job2, manager.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(out1_dir.join("shared.mp3").is_file());
+    assert!(out2_dir.join("shared.mp3").is_file());
+    assert!(
+        !input.exists(),
+        "source is recycled after the last job finishes"
+    );
+}

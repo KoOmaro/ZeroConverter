@@ -77,7 +77,10 @@ pub fn run() {
 
     // Create broadcaster with the mapper that converts Core events to API DTOs
     let broadcaster = Arc::new(JobBroadcaster::new(Box::new(map_core_event_to_dto)));
-    let jobs = Arc::new(JobManager::new(broadcaster));
+    let jobs = Arc::new(JobManager::with_recycler(
+        broadcaster,
+        Arc::new(|path| trash::delete(path).map_err(|e| e.to_string())),
+    ));
     let state = AppState { pipeline, jobs };
 
     tauri::Builder::default()

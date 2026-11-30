@@ -226,6 +226,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <MetaRow key={option.key} label={option.label} value={option.value} />
                 ))}
                 <MetaRow label={t("inspector.overwrite")} value={selectedJob.request.overwrite ? t("common.yes") : t("common.no")} />
+                <MetaRow label={t("inspector.recycleOriginal")} value={selectedJob.request.recycle_original ? t("common.yes") : t("common.no")} />
               </Section>
             )}
 

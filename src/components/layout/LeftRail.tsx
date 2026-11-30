@@ -35,6 +35,8 @@ interface LeftRailProps {
   applySuggestion: (action: string, family: string, target: string) => void;
   overwrite: boolean;
   setOverwrite: (val: boolean) => void;
+  recycleOriginal: boolean;
+  setRecycleOriginal: (val: boolean) => void;
   onSubmit: () => void;
   canSubmit: boolean;
   /** A submission is under way (large-file question, FFmpeg card, IPC). */
@@ -67,6 +69,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   applySuggestion,
   overwrite,
   setOverwrite,
+  recycleOriginal,
+  setRecycleOriginal,
   onSubmit,
   canSubmit,
   isSubmitting,
@@ -203,6 +207,20 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               className="zc-check"
             />
             <span className="type-control-label text-text-secondary">{t("rail.overwrite")}</span>
+          </label>
+
+          <label
+            className="flex cursor-pointer items-center gap-2.5 py-1"
+            title={recycleOriginal ? t("rail.recycleOriginalOn") : t("rail.recycleOriginalOff")}
+          >
+            <input
+              type="checkbox"
+              checked={recycleOriginal}
+              disabled={isProcessing}
+              onChange={(e) => setRecycleOriginal(e.target.checked)}
+              className="zc-check"
+            />
+            <span className="type-control-label text-text-secondary">{t("rail.recycleOriginal")}</span>
           </label>
         </section>
 

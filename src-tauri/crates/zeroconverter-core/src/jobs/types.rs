@@ -111,6 +111,10 @@ pub struct ConversionJob {
     /// job of a batch are never replaced by a later job of the same batch.
     #[serde(default)]
     pub batch_id: Option<String>,
+    /// Set once this job no longer needs its source file held open, so the
+    /// last concurrent job sharing an input knows when it may recycle it.
+    #[serde(skip)]
+    pub(crate) input_released: bool,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -135,6 +139,7 @@ impl ConversionJob {
             result: None,
             reserved_output_path: None,
             batch_id: None,
+            input_released: false,
             created_at: now,
             updated_at: now,
         }

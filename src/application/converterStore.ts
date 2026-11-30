@@ -87,6 +87,7 @@ export function useBatchConverter() {
   // 2. Global Batch Config
   const [format, setFormat] = useState("");
   const [overwrite, setOverwrite] = useState(false);
+  const [recycleOriginal, setRecycleOriginal] = useState(false);
   const [outputDirectory, setOutputDirectory] = useState<string | null>(null);
   // Format options (quality, resize, bitrate, ...): whatever the engine
   // declares for the chosen target, remembered per scope.
@@ -152,6 +153,7 @@ export function useBatchConverter() {
     SettingsManager.load().then(settings => {
       setFormat(settings.format);
       setOverwrite(settings.overwrite);
+      setRecycleOriginal(settings.recycleOriginal);
       setOutputDirectory(settings.outputDirectory);
       setFamilyFormats(settings.familyFormats);
       setOptionValues(settings.optionValues);
@@ -165,11 +167,12 @@ export function useBatchConverter() {
     SettingsManager.save({
       format,
       overwrite,
+      recycleOriginal,
       outputDirectory,
       familyFormats,
       optionValues,
     }).catch((e) => setError(i18n.t("error.settingsSave", { detail: String(e) })));
-  }, [format, overwrite, outputDirectory, familyFormats, optionValues, isSettingsLoaded]);
+  }, [format, overwrite, recycleOriginal, outputDirectory, familyFormats, optionValues, isSettingsLoaded]);
 
   // Detected families in current batch (excluding unknown)
   const detectedFamilies = useMemo(() => {
@@ -575,6 +578,7 @@ export function useBatchConverter() {
           output_folder: outputDirectory || null,
           output_format: fileFormat,
           overwrite,
+          recycle_original: recycleOriginal,
           confirm_large: file.sizeBytes > LARGE_INPUT_BYTES,
         };
       });
@@ -610,7 +614,7 @@ export function useBatchConverter() {
       setIsSubmitting(false);
       submitGuardRef.current.leave();
     }
-  }, [pendingFiles, format, familyFormats, isMixedBatch, overwrite, outputDirectory, optionValues, syncQueue, canSubmit, capabilities]);
+  }, [pendingFiles, format, familyFormats, isMixedBatch, overwrite, recycleOriginal, outputDirectory, optionValues, syncQueue, canSubmit, capabilities]);
 
   const cancelJob = useCallback(async (jobId: string) => {
     try {
@@ -680,6 +684,7 @@ export function useBatchConverter() {
     familyFormatOptions,
     format,
     overwrite,
+    recycleOriginal,
     outputDirectory,
     optionValues,
     optionSections,
@@ -701,6 +706,7 @@ export function useBatchConverter() {
     setFormat,
     setFamilyFormat,
     setOverwrite,
+    setRecycleOriginal,
     selectOutputDirectory,
     clearOutputDirectory,
     addFiles,
