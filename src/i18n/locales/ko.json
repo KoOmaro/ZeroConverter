@@ -358,6 +358,7 @@
     "tray": {
       "open": "ZeroConverter 열기",
       "rename": "이름을 바꾸면 변환",
+      "autoConvert": "폴더 자동 변환",
       "autostart": "Windows 시작 시 실행",
       "quit": "끝내기"
     },
@@ -422,6 +423,12 @@
       "burstDoneBody": "함께 이름을 바꾼 파일이 새 이름으로 준비되었습니다.",
       "folderOptionsTitle": "옵션 창은 파일 하나에만 쓸 수 있습니다",
       "folderOptionsBody": "{{name}}의 이름을 되돌렸고 아무것도 변환하지 않았습니다. 기본 설정으로 변환하려면 이름을 {{plain}}(으)로 바꾸세요."
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · 자동 변환",
+      "pausedDeleted": "폴더가 이동되었거나 삭제되어 자동 변환을 일시 중지했습니다.",
+      "startedTitle": "{{name}} → {{format}} (자동)",
+      "startedBody": "이 폴더에 추가되는 호환 파일은 자동으로 {{format}} 형식으로 변환됩니다. 설정에서 언제든 변경하거나 중지할 수 있습니다."
     }
   },
   "preflight": {

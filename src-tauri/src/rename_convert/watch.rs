@@ -35,6 +35,7 @@ const SKIP: &[&str] = &[
     "\\.git\\",
     "\\target\\",
     "\\.zc-",
+    "\\zero_tmp_",
     // Unity
     "\\library\\",
     "\\temp\\",
@@ -332,6 +333,12 @@ impl Watcher {
     }
 }
 
+/// Whether `root` lies on a remote / UNC share (`\\server\share` or `DRIVE_REMOTE`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_remote_root(root: &str) -> bool {
+    platform::is_remote(root)
+}
+
 #[cfg(windows)]
 mod platform {
     use super::{Rename, WatchEnd, WatchEvent};
@@ -466,7 +473,7 @@ mod platform {
 
     /// A folder on another computer: a `\\server\share` path, or a drive
     /// letter Windows reports as a network drive.
-    fn is_remote(root: &str) -> bool {
+    pub fn is_remote(root: &str) -> bool {
         const DRIVE_REMOTE: u32 = 4;
         root.starts_with("\\\\")
             || super::drive_root(root)
@@ -619,6 +626,10 @@ mod platform {
 
     pub fn fixed_drives() -> Vec<PathBuf> {
         Vec::new()
+    }
+
+    pub fn is_remote(_root: &str) -> bool {
+        false
     }
 
     pub fn file_manager_in_front() -> bool {

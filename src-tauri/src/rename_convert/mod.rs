@@ -9,7 +9,7 @@
 // ==============================================================================
 pub mod apply;
 mod desktop;
-mod queue;
+pub(crate) mod queue;
 pub mod rule;
 mod shell_notice;
 pub mod watch;
@@ -67,9 +67,9 @@ pub struct RenameConvert {
     /// `waiting` is dropped only after that guard is gone.
     waiting: Mutex<HashMap<String, (Job, Claim)>>,
     watcher: OnceLock<watch::Watcher>,
-    /// How many files convert at once, single renames, menu copies and
-    /// folder conversions together.
-    slots: Slots,
+    /// How many files convert at once, single renames, menu copies, folder
+    /// conversions and auto-convert folders together.
+    pub(crate) slots: Arc<Slots>,
     /// Single renames and menu copies waiting for a worker.
     queue: queue::WorkQueue<Queued>,
     /// Files refused by a full queue since the last card about it.
@@ -137,7 +137,7 @@ const WORKER_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 /// One job's hold on a file: while it lives, no other job takes that file.
 /// Dropping it gives the file back, on every path (done, failed, cancelled,
 /// a window that never opened). Moved, never cloned.
-struct Claim {
+pub(crate) struct Claim {
     in_flight: Arc<Mutex<HashSet<PathBuf>>>,
     path: PathBuf,
 }
@@ -152,18 +152,18 @@ impl Drop for Claim {
 }
 
 /// A counting gate: the whole app converts a few files at a time. Pool
-/// workers (single renames, menu copies) and folder workers each take a
-/// slot per file, so a folder conversion and a burst of renames share it.
-struct Slots {
+/// workers (single renames, menu copies), folder workers and auto-convert
+/// folders each take a slot per file, so bursts share one bound.
+pub(crate) struct Slots {
     used: Mutex<usize>,
     freed: std::sync::Condvar,
     max: usize,
 }
 
-struct Slot<'a>(&'a Slots);
+pub(crate) struct Slot<'a>(&'a Slots);
 
 impl Slots {
-    fn new(max: usize) -> Self {
+    pub(crate) fn new(max: usize) -> Self {
         Self {
             used: Mutex::new(0),
             freed: std::sync::Condvar::new(),
@@ -173,7 +173,7 @@ impl Slots {
 
     /// Waits for a free slot. `None` once `give_up` says so: the job then
     /// runs straight into its own stop check and changes nothing.
-    fn take(&self, give_up: impl Fn() -> bool) -> Option<Slot<'_>> {
+    pub(crate) fn take(&self, give_up: impl Fn() -> bool) -> Option<Slot<'_>> {
         let mut used = self.used.lock().unwrap();
         loop {
             if *used < self.max {
@@ -249,7 +249,7 @@ impl RenameConvert {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             waiting: Mutex::new(HashMap::new()),
             watcher: OnceLock::new(),
-            slots: Slots::new(workers),
+            slots: Arc::new(Slots::new(workers)),
             queue: queue::WorkQueue::new(workers, MAX_QUEUED, WORKER_IDLE),
             refused: std::sync::atomic::AtomicUsize::new(0),
             refused_card: AtomicBool::new(false),
@@ -401,7 +401,7 @@ impl RenameConvert {
 
     /// Takes `path` for one job. `None` when another job has it, or once the
     /// app is quitting (read under the same lock `shut_down` sets it under).
-    fn claim(&self, path: &Path) -> Option<Claim> {
+    pub(crate) fn claim(&self, path: &Path) -> Option<Claim> {
         let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         if self.quitting.load(Ordering::SeqCst) || !in_flight.insert(path.to_path_buf()) {
             return None;
@@ -492,7 +492,7 @@ impl RenameConvert {
     }
 
     /// The spelling a converter was built for (`jpeg` → `jpg`).
-    fn canonical(&self, source: &str) -> String {
+    pub(crate) fn canonical(&self, source: &str) -> String {
         let family = self.registry.resolve_family(source);
         self.registry
             .get_handler(&family)
@@ -1111,7 +1111,7 @@ impl RenameConvert {
         KNOWN_EXTENSIONS.get().is_some_and(|k| k.contains(id))
     }
 
-    fn can_route(&self, source: &str, target: &str) -> bool {
+    pub(crate) fn can_route(&self, source: &str, target: &str) -> bool {
         let family = self.registry.resolve_family(source);
         // Write-only formats (PDF, AVIF) do not resolve to a family by name.
         if family != self.registry.resolve_family(target) && !self.writes(&family, target) {
@@ -1242,7 +1242,7 @@ impl RenameConvert {
     }
 
     /// Can any converter write this format?
-    fn writable(&self, target: &str) -> bool {
+    pub(crate) fn writable(&self, target: &str) -> bool {
         [AssetFamily::Image, AssetFamily::Audio, AssetFamily::Video]
             .iter()
             .any(|f| self.writes(f, target))
@@ -1498,25 +1498,25 @@ struct FolderPlan {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct FolderCounts {
-    done: usize,
-    failed: usize,
-    not_binned: usize,
-    stopped: usize,
+pub(crate) struct FolderCounts {
+    pub(crate) done: usize,
+    pub(crate) failed: usize,
+    pub(crate) not_binned: usize,
+    pub(crate) stopped: usize,
     /// Left as they were because FFmpeg is not there yet.
-    no_ffmpeg: usize,
+    pub(crate) no_ffmpeg: usize,
     /// Left to another job that was converting the same file.
-    busy: usize,
+    pub(crate) busy: usize,
 }
 
 /// The conversion needs FFmpeg and it is not installed: the user is sent to
 /// the download instead of being shown an error.
-fn needs_ffmpeg(e: &AppError) -> bool {
+pub(crate) fn needs_ffmpeg(e: &AppError) -> bool {
     matches!(e, AppError::Execute(m) if m == crate::core::handlers::video::execute::FFMPEG_MISSING)
 }
 
 /// The card shown when a folder conversion ends.
-fn folder_summary(
+pub(crate) fn folder_summary(
     c: &FolderCounts,
     large: usize,
     taken: usize,

@@ -365,6 +365,7 @@
     "tray": {
       "open": "ZeroConverter'ı aç",
       "rename": "Yeniden adlandırınca dönüştür",
+      "autoConvert": "Klasörleri otomatik dönüştür",
       "autostart": "Windows ile başlat",
       "quit": "Çık"
     },
@@ -431,6 +432,12 @@
       "burstDoneBody": "Birlikte yeniden adlandırılan dosyalar yeni adlarıyla hazır.",
       "folderOptionsTitle": "Seçenek penceresi yalnızca tek dosyalar içindir",
       "folderOptionsBody": "{{name}} eski adına döndü; hiçbir şey dönüştürülmedi. Standart ayarlarla dönüştürmek için adını {{plain}} yapın."
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · Otomatik dönüştürme",
+      "pausedDeleted": "Bu klasör taşındığı veya silindiği için otomatik dönüştürme duraklatıldı.",
+      "startedTitle": "{{name}} → {{format}} (otomatik)",
+      "startedBody": "Bu klasöre eklenen uyumlu dosyalar otomatik olarak {{format}} biçimine dönüştürülecek. Ayarlar'dan istediğin zaman değiştirebilir veya kapatabilirsin."
     }
   },
   "preflight": {

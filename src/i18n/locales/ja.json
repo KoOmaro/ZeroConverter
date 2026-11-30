@@ -358,6 +358,7 @@
     "tray": {
       "open": "ZeroConverter を開く",
       "rename": "名前を変えて変換",
+      "autoConvert": "フォルダーの自動変換",
       "autostart": "Windows 起動時に開始",
       "quit": "終了"
     },
@@ -422,6 +423,12 @@
       "burstDoneBody": "同時に名前を変更したファイルは新しい名前で用意できています。",
       "folderOptionsTitle": "オプションウィンドウは単一のファイル専用です",
       "folderOptionsBody": "{{name}} の名前は元に戻しました。何も変換していません。標準の設定で変換するには {{plain}} に名前を変更してください。"
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · 自動変換",
+      "pausedDeleted": "フォルダーが移動または削除されたため、自動変換を一時停止しました。",
+      "startedTitle": "{{name}} → {{format}}（自動）",
+      "startedBody": "ここに追加された対応ファイルは自動的に {{format}} に変換されます。設定からいつでも変更・停止できます。"
     }
   },
   "preflight": {

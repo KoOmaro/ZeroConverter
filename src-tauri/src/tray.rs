@@ -14,48 +14,71 @@ const TRAY_ID: &str = "zc-tray";
 /// How long Quit and an update wait for a file swap under way.
 pub const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+#[cfg_attr(test, allow(dead_code))]
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let enabled = crate::rename_convert::state(app)
         .enabled
         .load(Ordering::Relaxed);
+    let wf = crate::watch_folders::state(app);
+    let wf_enabled = wf.enabled.load(Ordering::Relaxed);
+    let has_watch_folders = wf.has_rules();
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
-    Menu::with_items(
+    let open = MenuItem::with_id(
         app,
-        &[
-            &MenuItem::with_id(
-                app,
-                "open",
-                crate::i18n::tr("tray.open", &[]),
-                true,
-                None::<&str>,
-            )?,
-            &PredefinedMenuItem::separator(app)?,
-            &CheckMenuItem::with_id(
-                app,
-                "rename",
-                crate::i18n::tr("tray.rename", &[]),
-                true,
-                enabled,
-                None::<&str>,
-            )?,
-            &CheckMenuItem::with_id(
-                app,
-                "autostart",
-                crate::i18n::tr("tray.autostart", &[]),
-                true,
-                autostart,
-                None::<&str>,
-            )?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(
-                app,
-                "quit",
-                crate::i18n::tr("tray.quit", &[]),
-                true,
-                None::<&str>,
-            )?,
-        ],
-    )
+        "open",
+        crate::i18n::tr("tray.open", &[]),
+        true,
+        None::<&str>,
+    )?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let rename = CheckMenuItem::with_id(
+        app,
+        "rename",
+        crate::i18n::tr("tray.rename", &[]),
+        true,
+        enabled,
+        None::<&str>,
+    )?;
+    let auto_convert = CheckMenuItem::with_id(
+        app,
+        "autoconvert",
+        crate::i18n::tr("tray.autoConvert", &[]),
+        true,
+        wf_enabled,
+        None::<&str>,
+    )?;
+    let auto_item = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        crate::i18n::tr("tray.autostart", &[]),
+        true,
+        autostart,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        crate::i18n::tr("tray.quit", &[]),
+        true,
+        None::<&str>,
+    )?;
+    if has_watch_folders {
+        Menu::with_items(
+            app,
+            &[
+                &open,
+                &sep1,
+                &rename,
+                &auto_convert,
+                &auto_item,
+                &sep2,
+                &quit,
+            ],
+        )
+    } else {
+        Menu::with_items(app, &[&open, &sep1, &rename, &auto_item, &sep2, &quit])
+    }
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -75,6 +98,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 }
                 refresh(app);
             }
+            "autoconvert" => {
+                let wf = crate::watch_folders::state(app);
+                let next = !wf.enabled.load(Ordering::Relaxed);
+                if let Err(e) = wf.set_enabled(app, next) {
+                    eprintln!("{e}");
+                }
+            }
             "autostart" => {
                 let launcher = app.autolaunch();
                 let _ = if launcher.is_enabled().unwrap_or(false) {
@@ -88,6 +118,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 // Let a file swap under way finish first (a few seconds at most).
                 let app = app.clone();
                 std::thread::spawn(move || {
+                    crate::watch_folders::state(&app).shut_down(SHUTDOWN_WAIT);
                     crate::rename_convert::state(&app).shut_down(SHUTDOWN_WAIT);
                     app.exit(0);
                 });
@@ -113,9 +144,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
 /// Rebuilds the menu so check marks follow the real state.
 pub fn refresh(app: &AppHandle) {
+    #[cfg(not(test))]
     if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), build_menu(app)) {
         let _ = tray.set_menu(Some(menu));
     }
+    #[cfg(test)]
+    let _ = app;
 }
 
 /// The settings page the window should open next, kept until the window asks

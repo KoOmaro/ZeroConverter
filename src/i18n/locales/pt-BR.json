@@ -372,6 +372,7 @@
     "tray": {
       "open": "Abrir o ZeroConverter",
       "rename": "Converter ao renomear",
+      "autoConvert": "Converter pastas automaticamente",
       "autostart": "Iniciar com o Windows",
       "quit": "Sair"
     },
@@ -440,6 +441,12 @@
       "burstDoneBody": "Os arquivos renomeados ao mesmo tempo estão prontos com os novos nomes.",
       "folderOptionsTitle": "A janela de opções é só para arquivos individuais",
       "folderOptionsBody": "{{name}} voltou ao nome antigo; nada foi convertido. Renomeie para {{plain}} para converter com as configurações padrão."
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · Conversão automática",
+      "pausedDeleted": "Esta pasta foi movida ou excluída; a conversão automática foi pausada.",
+      "startedTitle": "{{name}} → {{format}} (automático)",
+      "startedBody": "Arquivos compatíveis adicionados aqui serão convertidos automaticamente para {{format}}. Gerencie ou pause em Configurações."
     }
   },
   "preflight": {

@@ -499,6 +499,7 @@ fn convert_then_swap(
         }
     };
     if backup != job.current {
+        crate::watch_folders::state::record_self_produced(&job.current, &backup);
         zero_fs::rename_no_replace(&job.current, &backup).map_err(|e| refused(&backup, e))?;
         *original_at = Some(backup.clone());
         // Another file may have taken the name in the instant before the
@@ -510,6 +511,7 @@ fn convert_then_swap(
             return Err(replaced());
         }
     }
+    crate::watch_folders::state::record_self_produced(&output, &job.final_path);
     if let Err(e) = zero_fs::rename_no_replace(&output, &job.final_path) {
         let err = refused(&job.final_path, e);
         if backup != job.current {

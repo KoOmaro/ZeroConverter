@@ -19,6 +19,7 @@ pub mod rename_convert;
 pub mod settings;
 pub mod tray;
 pub mod updater;
+pub mod watch_folders;
 
 pub struct AppState {
     pub pipeline: Arc<ConversionPipeline>,
@@ -68,10 +69,18 @@ pub fn run() {
     let registry = Arc::new(ConverterRegistry::standard());
     let pipeline = Arc::new(ConversionPipeline::new(Arc::clone(&registry)));
     let rename_convert = crate::rename_convert::RenameConvert::new(Arc::clone(&registry));
+    let watch_folders =
+        crate::watch_folders::WatchFolders::new(Arc::clone(&registry), Arc::clone(&rename_convert));
 
-    // The uninstaller runs this to take the right-click menu away.
+    // The uninstaller runs this to take the right-click menu and folder badges away.
     if std::env::args().any(|a| a == crate::context_menu::UNREGISTER_ARG) {
         let _ = crate::context_menu::unregister_everywhere(&rename_convert.known_extensions());
+        let old_rules = crate::settings::load_for_uninstall().watch_folders;
+        let paths: Vec<std::path::PathBuf> = old_rules
+            .into_iter()
+            .map(|r| std::path::PathBuf::from(r.path))
+            .collect();
+        crate::watch_folders::badge::remove_all_badges(paths.iter().map(|p| p.as_path()));
         return;
     }
 
@@ -105,10 +114,12 @@ pub fn run() {
         .manage(state)
         .manage(crate::updater::Pending::default())
         .manage(Arc::clone(&rename_convert))
+        .manage(Arc::clone(&watch_folders))
         .setup(move |app| {
             let handle = app.handle().clone();
             if let Ok(dir) = handle.path().app_data_dir() {
-                crate::core::handlers::video::ffmpeg::set_data_dir(dir);
+                crate::core::handlers::video::ffmpeg::set_data_dir(dir.clone());
+                watch_folders.set_data_dir(dir);
             }
             let settings = crate::settings::load(&handle);
             // The window tells us its language once it runs; until then the
@@ -124,6 +135,7 @@ pub fn run() {
                 .keep_original
                 .store(settings.keep_original, std::sync::atomic::Ordering::Relaxed);
             rename_convert.start(handle.clone());
+            watch_folders.start(handle.clone());
             crate::updater::start(&handle);
             // Also when off: a menu left over from before is taken away.
             api::rename_commands::sync_context_menu(&handle);

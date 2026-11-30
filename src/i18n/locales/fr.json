@@ -372,6 +372,7 @@
     "tray": {
       "open": "Ouvrir ZeroConverter",
       "rename": "Convertir au renommage",
+      "autoConvert": "Convertir les dossiers automatiquement",
       "autostart": "Lancer avec Windows",
       "quit": "Quitter"
     },
@@ -440,6 +441,12 @@
       "burstDoneBody": "Les fichiers renommés en même temps sont prêts sous leurs nouveaux noms.",
       "folderOptionsTitle": "La fenêtre d'options est réservée aux fichiers seuls",
       "folderOptionsBody": "{{name}} a retrouvé son nom ; rien n'a été converti. Renommez-le en {{plain}} pour convertir avec les réglages standard."
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · Conversion automatique",
+      "pausedDeleted": "Ce dossier a été déplacé ou supprimé ; la conversion automatique a été mise en pause.",
+      "startedTitle": "{{name}} → {{format}} (auto)",
+      "startedBody": "Les fichiers compatibles ajoutés ici seront automatiquement convertis en {{format}}. Gérez ou mettez en pause dans Paramètres."
     }
   },
   "preflight": {

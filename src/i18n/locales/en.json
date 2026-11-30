@@ -365,6 +365,7 @@
     "tray": {
       "open": "Open ZeroConverter",
       "rename": "Convert on rename",
+      "autoConvert": "Auto-convert folders",
       "autostart": "Start with Windows",
       "quit": "Quit"
     },
@@ -431,6 +432,12 @@
       "burstDoneBody": "Files renamed at the same time are ready under their new names.",
       "folderOptionsTitle": "The options window is for single files",
       "folderOptionsBody": "{{name}} has its name back; nothing was converted. Rename it to {{plain}} to convert with the standard settings."
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · Auto-convert",
+      "pausedDeleted": "This folder was moved or deleted, so auto-conversion was paused.",
+      "startedTitle": "{{name}} → {{format}} (auto)",
+      "startedBody": "Compatible files added here will automatically convert to {{format}}. Manage or pause anytime in Settings."
     }
   },
   "preflight": {

@@ -372,6 +372,7 @@
     "tray": {
       "open": "Abrir ZeroConverter",
       "rename": "Convertir al cambiar el nombre",
+      "autoConvert": "Convertir carpetas automáticamente",
       "autostart": "Iniciar con Windows",
       "quit": "Salir"
     },
@@ -440,6 +441,12 @@
       "burstDoneBody": "Los archivos renombrados a la vez están listos con sus nuevos nombres.",
       "folderOptionsTitle": "La ventana de opciones es solo para archivos sueltos",
       "folderOptionsBody": "{{name}} recuperó su nombre; no se convirtió nada. Cámbiale el nombre a {{plain}} para convertir con los ajustes estándar."
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · Conversión automática",
+      "pausedDeleted": "Esta carpeta se movió o eliminó, por lo que se pausó la conversión automática.",
+      "startedTitle": "{{name}} → {{format}} (automático)",
+      "startedBody": "Los archivos compatibles que se añadan aquí se convertirán automáticamente a {{format}}. Puedes gestionarlo en Configuración."
     }
   },
   "preflight": {

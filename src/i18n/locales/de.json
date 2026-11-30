@@ -365,6 +365,7 @@
     "tray": {
       "open": "ZeroConverter öffnen",
       "rename": "Beim Umbenennen konvertieren",
+      "autoConvert": "Ordner automatisch konvertieren",
       "autostart": "Mit Windows starten",
       "quit": "Beenden"
     },
@@ -431,6 +432,12 @@
       "burstDoneBody": "Gleichzeitig umbenannte Dateien liegen unter ihren neuen Namen bereit.",
       "folderOptionsTitle": "Das Optionsfenster gilt nur für einzelne Dateien",
       "folderOptionsBody": "{{name}} hat seinen Namen zurück; nichts wurde konvertiert. Benenne ihn in {{plain}} um, um mit den Standardeinstellungen zu konvertieren."
+    },
+    "autoConvert": {
+      "badgeTip": "ZeroConverter · Automatische Konvertierung",
+      "pausedDeleted": "Dieser Ordner wurde verschoben oder gelöscht; die automatische Konvertierung wurde pausiert.",
+      "startedTitle": "{{name}} → {{format}} (automatisch)",
+      "startedBody": "Neue kompatible Dateien in diesem Ordner werden automatisch in {{format}} konvertiert. In den Einstellungen anpassbar."
     }
   },
   "preflight": {

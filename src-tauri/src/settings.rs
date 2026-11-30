@@ -5,6 +5,49 @@
 // ==============================================================================
 use tauri::{AppHandle, Manager};
 
+/// One continuous auto-convert folder rule.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WatchFolderRule {
+    pub id: String,
+    pub enabled: bool,
+    pub path: String,
+    /// NTFS `(volume_serial, dir_file_index)` captured when the rule was set,
+    /// so deleting a folder and creating an unrelated one at the same path
+    /// pauses the rule instead of converting files by surprise.
+    pub dir_id: Option<(u32, u64)>,
+    /// Canonical target format id (e.g. `"webp"`, `"png"`, `"mp3"`, `"mp4"`).
+    pub target_format: String,
+    /// Send the source file to the Recycle Bin once the output is verified.
+    pub recycle_original: bool,
+    /// Replace an existing output (`a.webp`) instead of naming `a (2).webp`.
+    pub overwrite: bool,
+    /// Convert inputs above 100 MB instead of skipping them.
+    pub allow_large: bool,
+    /// Per-folder encoder options (`quality`, `webp_mode`, `resize_mode`, ...).
+    pub options: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for WatchFolderRule {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            enabled: true,
+            path: String::new(),
+            dir_id: None,
+            target_format: "webp".into(),
+            recycle_original: false,
+            overwrite: false,
+            allow_large: false,
+            options: serde_json::Map::new(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -15,6 +58,15 @@ pub struct Settings {
     /// Keep the original file by default on rename-to-convert (`&` reverses it).
     #[serde(default)]
     pub keep_original: bool,
+    /// Master switch for continuous auto-convert folders.
+    #[serde(default = "default_true")]
+    pub auto_convert_folders: bool,
+    /// Show the ZeroConverter badge on active auto-convert folders in Explorer.
+    #[serde(default = "default_true")]
+    pub folder_badges: bool,
+    /// Configured continuous auto-convert folder rules.
+    #[serde(default)]
+    pub watch_folders: Vec<WatchFolderRule>,
     /// "Convert with ZeroConverter" in Explorer's right-click menu.
     pub context_menu: bool,
     /// The "still running in the tray" hint was shown once.
@@ -38,6 +90,9 @@ impl Default for Settings {
             rename_convert: true,
             rename_folders: Vec::new(),
             keep_original: false,
+            auto_convert_folders: true,
+            folder_badges: true,
+            watch_folders: Vec::new(),
             context_menu: true,
             tray_hint_shown: false,
             notify: true,
@@ -55,6 +110,18 @@ fn path(app: &AppHandle) -> Option<std::path::PathBuf> {
         .app_config_dir()
         .ok()
         .map(|d| d.join("app-settings.json"))
+}
+
+/// Best-effort read for `--unregister-menu` (before a `tauri::AppHandle`
+/// exists) so the uninstaller can clear Explorer folder badges.
+pub fn load_for_uninstall() -> Settings {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return safe_defaults();
+    };
+    let p = std::path::PathBuf::from(appdata)
+        .join("com.zerofoundry.zeroconverter")
+        .join("app-settings.json");
+    from_read(std::fs::read(p))
 }
 
 pub fn load(app: &AppHandle) -> Settings {
@@ -88,6 +155,9 @@ fn parse(bytes: Option<&[u8]>) -> Settings {
 fn safe_defaults() -> Settings {
     Settings {
         rename_convert: false,
+        auto_convert_folders: false,
+        folder_badges: false,
+        watch_folders: Vec::new(),
         context_menu: false,
         auto_update: false,
         ..Settings::default()
@@ -135,19 +205,28 @@ mod tests {
         let damaged = parse(Some(b"{ not json"));
         assert!(
             !damaged.rename_convert
+                && !damaged.auto_convert_folders
+                && !damaged.folder_badges
+                && damaged.watch_folders.is_empty()
                 && !damaged.context_menu
                 && !damaged.auto_update
                 && !damaged.keep_original
         );
         assert!(!parse(Some(br#"{"rename_convert": "yes"}"#)).rename_convert);
+        assert!(!parse(Some(br#"{"auto_convert_folders": "yes"}"#)).auto_convert_folders);
     }
 
     #[test]
     fn an_unreadable_file_keeps_rename_convert_off() {
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert!(!from_read(Err(denied)).rename_convert);
+        let fallback = from_read(Err(denied));
+        assert!(!fallback.rename_convert);
+        assert!(!fallback.auto_convert_folders);
+        assert!(fallback.watch_folders.is_empty());
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert!(from_read(Err(missing)).rename_convert);
+        let fresh = from_read(Err(missing));
+        assert!(fresh.rename_convert);
+        assert!(fresh.auto_convert_folders);
     }
 
     #[test]
@@ -188,6 +267,9 @@ mod tests {
         assert!(!s.keep_original);
         assert!(s.rename_convert);
         assert!(!s.notify);
+        assert!(s.auto_convert_folders);
+        assert!(s.folder_badges);
+        assert!(s.watch_folders.is_empty());
         assert!(parse(Some(br#"{"keep_original": true}"#)).keep_original);
     }
 }
