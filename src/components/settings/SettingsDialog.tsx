@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LOCALES, type LanguagePreference } from "../../i18n/locales";
 import { getLanguagePreference, setLanguagePreference } from "../../i18n";
-import { Bell, Check, Film, Folder, FolderPlus, Info, Monitor, Palette, Settings2, X } from "lucide-react";
+import { Bell, Check, Film, Folder, FolderPlus, FolderSync, Info, Monitor, Palette, Settings2, X } from "lucide-react";
 import { useVideoEngine } from "../../application/videoEngine";
 import {
   THEMES,
@@ -15,11 +15,13 @@ import {
 import { useRenameConvert } from "../../application/renameConvert";
 import { NOTIFICATION_SOUNDS, useNotificationPrefs } from "../../application/notifications";
 import { useAppUpdate } from "../../application/appUpdate";
+import { AutoConvertSection } from "./AutoConvertSection";
 
-type SectionId = "general" | "video" | "appearance" | "notifications" | "about";
+type SectionId = "general" | "autoConvert" | "video" | "appearance" | "notifications" | "about";
 
 const SECTIONS: Array<{ id: SectionId; labelKey: string; icon: typeof Bell }> = [
   { id: "general", labelKey: "settings.general", icon: Settings2 },
+  { id: "autoConvert", labelKey: "settings.autoConvertSection", icon: FolderSync },
   { id: "video", labelKey: "settings.videoSection", icon: Film },
   { id: "appearance", labelKey: "settings.appearance", icon: Palette },
   { id: "notifications", labelKey: "settings.notifications", icon: Bell },
@@ -93,6 +95,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose, v
             <X size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
           {section === "general" && <GeneralSection />}
+          {section === "autoConvert" && (
+            <AutoConvertSection
+              onOpenVideo={() => setSection("video")}
+              SectionTitle={SectionTitle}
+              Row={Row}
+              Switch={Switch}
+            />
+          )}
           {section === "video" && <VideoSection />}
           {section === "appearance" && <AppearanceSection />}
           {section === "notifications" && <NotificationsSection />}
@@ -123,16 +133,24 @@ const Row: React.FC<{ title: string; description?: string; control: React.ReactN
   </div>
 );
 
-const Switch: React.FC<{ id: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({
+const Switch: React.FC<{
+  id: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  ariaLabel?: string;
+}> = ({
   id,
   checked,
   onChange,
   disabled,
+  ariaLabel,
 }) => (
   <button
     id={id}
     type="button"
     role="switch"
+    aria-label={ariaLabel}
     aria-checked={checked}
     disabled={disabled}
     onClick={() => onChange(!checked)}
@@ -207,6 +225,7 @@ const GeneralSection: React.FC = () => {
             ["photo.webp+", t("settings.suffixQuality")],
             ["photo.webp&", rename.keepOriginal ? t("settings.suffixRecycle") : t("settings.suffixKeep")],
             ["photo.webp@1080", t("settings.suffixSize")],
+            ["Inbox.webp!", t("settings.suffixWatch")],
           ].map(([example, meaning]) => (
             <React.Fragment key={example}>
               <dt className="font-mono text-text-secondary" dir="ltr">{example}</dt>

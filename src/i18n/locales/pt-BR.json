@@ -342,7 +342,9 @@
     "updateRetry": "Tentar de novo",
     "updateInstall": "Baixar e reiniciar",
     "notWatched": "Não monitorada agora",
-    "notWatchedTitle": "Esta pasta não pode ser monitorada agora: pode não existir, estar em uma unidade desconectada ou inacessível na rede. Renomeações nela não são convertidas até ela voltar; o ZeroConverter continua tentando."
+    "notWatchedTitle": "Esta pasta não pode ser monitorada agora: pode não existir, estar em uma unidade desconectada ou inacessível na rede. Renomeações nela não são convertidas até ela voltar; o ZeroConverter continua tentando.",
+    "autoConvertSection": "Conversão automática",
+    "suffixWatch": "Converter automaticamente os arquivos colocados nessa pasta"
   },
   "sound": {
     "silver": "Prata",
@@ -472,5 +474,35 @@
       "Plan": "Preparação",
       "Execute": "Conversão"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "Escolher uma pasta para conversão automática",
+    "masterTitle": "Pastas de conversão automática",
+    "masterDesc": "Os arquivos copiados, movidos ou salvos nessas pastas são convertidos automaticamente para o formato definido em cada pasta.",
+    "badgeTitle": "Selo no ícone da pasta",
+    "badgeDesc": "Mostra um pequeno selo de formato nas pastas ativas no Explorador de Arquivos.",
+    "explorerTipTitle": "Configuração rápida pelo Explorador de Arquivos",
+    "explorerTipBody": "Renomeie qualquer pasta para {{example}} (ou crie uma pasta terminada em {{bang}}). O ZeroConverter restaura o nome limpo, marca o ícone e adiciona a pasta aqui.",
+    "foldersTitle": "Pastas monitoradas",
+    "emptyTitle": "Nenhuma pasta de conversão automática ainda",
+    "emptyBody": "Clique em Adicionar pasta… acima ou renomeie uma pasta no Explorador de Arquivos como {{example}}.",
+    "statusWatching": "Monitorando",
+    "statusConverting": "Convertendo ({{active}})",
+    "statusPaused": "Pausada",
+    "statusMissing": "Pasta ausente ou movida",
+    "needsFfmpeg": "Requer FFmpeg",
+    "showFolder": "Mostrar",
+    "showFolderLabel": "Mostrar {{name}} no Explorador de Arquivos",
+    "toggleFolder": "Converter automaticamente em {{name}}",
+    "removeFolder": "Remover {{name}}",
+    "targetLabel": "Converter para",
+    "originalsLabel": "Originais",
+    "keepOriginals": "Manter originais",
+    "recycleOriginals": "Mover para a Lixeira",
+    "optionsBtn": "Opções",
+    "overwriteLabel": "Substituir arquivos de saída existentes",
+    "allowLargeLabel": "Converter arquivos acima de 100 MB",
+    "scanNow": "Converter arquivos existentes agora",
+    "scanStarted": "Verificando…"
   }
 }

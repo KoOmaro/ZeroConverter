@@ -219,6 +219,13 @@ pub fn run() {
             api::update_commands::update_set_auto,
             api::update_commands::update_check,
             api::update_commands::update_install,
+            api::watch_folder_commands::watch_folders_status,
+            api::watch_folder_commands::watch_folders_set_enabled,
+            api::watch_folder_commands::watch_folders_set_badges,
+            api::watch_folder_commands::watch_folders_save_rule,
+            api::watch_folder_commands::watch_folders_remove_rule,
+            api::watch_folder_commands::watch_folders_scan_now,
+            api::watch_folder_commands::watch_folders_open_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

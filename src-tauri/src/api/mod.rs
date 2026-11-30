@@ -6,3 +6,4 @@ pub mod receipt_commands;
 pub mod rename_commands;
 pub mod thumbnail_commands;
 pub mod update_commands;
+pub mod watch_folder_commands;

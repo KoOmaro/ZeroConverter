@@ -332,7 +332,9 @@
     "updateRetry": "다시 시도",
     "updateInstall": "다운로드 후 다시 시작",
     "notWatched": "지금은 감시하지 않음",
-    "notWatchedTitle": "이 폴더는 지금 감시할 수 없습니다. 없거나, 연결되지 않은 드라이브에 있거나, 네트워크에서 연결할 수 없을 수 있습니다. 다시 연결될 때까지 그곳의 이름 바꾸기는 변환되지 않으며, ZeroConverter는 계속 다시 시도합니다."
+    "notWatchedTitle": "이 폴더는 지금 감시할 수 없습니다. 없거나, 연결되지 않은 드라이브에 있거나, 네트워크에서 연결할 수 없을 수 있습니다. 다시 연결될 때까지 그곳의 이름 바꾸기는 변환되지 않으며, ZeroConverter는 계속 다시 시도합니다.",
+    "autoConvertSection": "자동 변환",
+    "suffixWatch": "해당 폴더에 넣은 파일을 자동으로 변환"
   },
   "sound": {
     "silver": "실버",
@@ -454,5 +456,35 @@
       "Plan": "준비",
       "Execute": "변환"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "자동 변환할 폴더 선택",
+    "masterTitle": "폴더 자동 변환",
+    "masterDesc": "이 폴더들로 복사, 이동 또는 저장되는 파일은 각 폴더에 지정된 형식으로 자동 변환됩니다.",
+    "badgeTitle": "폴더 아이콘 배지",
+    "badgeDesc": "파일 탐색기에서 활성 자동 변환 폴더에 작은 형식 배지를 표시합니다.",
+    "explorerTipTitle": "파일 탐색기에서 빠른 설정",
+    "explorerTipBody": "폴더 이름을 {{example}}처럼 바꾸거나 끝에 {{bang}}를 붙여 새 폴더를 만드세요. ZeroConverter가 깔끔한 폴더 이름을 복원하고 아이콘을 표시한 뒤 여기에 추가합니다.",
+    "foldersTitle": "감시 중인 폴더",
+    "emptyTitle": "자동 변환 폴더가 아직 없습니다",
+    "emptyBody": "위의 폴더 추가…를 클릭하거나 파일 탐색기에서 폴더 이름을 {{example}}처럼 변경하세요.",
+    "statusWatching": "감시 중",
+    "statusConverting": "변환 중 ({{active}})",
+    "statusPaused": "일시 중지됨",
+    "statusMissing": "폴더가 없거나 이동됨",
+    "needsFfmpeg": "FFmpeg 필요",
+    "showFolder": "열기",
+    "showFolderLabel": "파일 탐색기에서 {{name}} 표시",
+    "toggleFolder": "{{name}} 자동 변환 전환",
+    "removeFolder": "{{name}} 제거",
+    "targetLabel": "변환 형식",
+    "originalsLabel": "원본 파일",
+    "keepOriginals": "원본 유지",
+    "recycleOriginals": "휴지통으로 이동",
+    "optionsBtn": "옵션",
+    "overwriteLabel": "기존 출력 파일 덮어쓰기",
+    "allowLargeLabel": "100 MB 초과 파일 변환",
+    "scanNow": "기존 파일 지금 변환",
+    "scanStarted": "검사 중…"
   }
 }

@@ -337,7 +337,9 @@
     "updateRetry": "Erneut versuchen",
     "updateInstall": "Laden und neu starten",
     "notWatched": "Wird gerade nicht überwacht",
-    "notWatchedTitle": "Dieser Ordner kann gerade nicht überwacht werden: Er fehlt vielleicht, liegt auf einem nicht verbundenen Laufwerk oder ist im Netzwerk nicht erreichbar. Umbenennungen dort werden erst wieder konvertiert, wenn er zurück ist; ZeroConverter versucht es weiter."
+    "notWatchedTitle": "Dieser Ordner kann gerade nicht überwacht werden: Er fehlt vielleicht, liegt auf einem nicht verbundenen Laufwerk oder ist im Netzwerk nicht erreichbar. Umbenennungen dort werden erst wieder konvertiert, wenn er zurück ist; ZeroConverter versucht es weiter.",
+    "autoConvertSection": "Automatisch konvertieren",
+    "suffixWatch": "In diesem Ordner abgelegte Dateien automatisch konvertieren"
   },
   "sound": {
     "silver": "Silber",
@@ -463,5 +465,35 @@
       "Plan": "Vorbereitung",
       "Execute": "Konvertierung"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "Ordner für die automatische Konvertierung wählen",
+    "masterTitle": "Ordner automatisch konvertieren",
+    "masterDesc": "Dateien, die in diese Ordner kopiert, verschoben oder gespeichert werden, werden automatisch in das Zielformat des Ordners konvertiert.",
+    "badgeTitle": "Ordnersymbol-Abzeichen",
+    "badgeDesc": "Zeigt im Datei-Explorer ein kleines Format-Abzeichen auf aktiven Auto-Konvertierungsordnern an.",
+    "explorerTipTitle": "Schnelleinrichtung im Datei-Explorer",
+    "explorerTipBody": "Benennen Sie einen Ordner in {{example}} um (oder erstellen Sie einen neuen Ordner mit {{bang}} am Ende). ZeroConverter stellt den sauberen Ordnernamen wieder her, markiert das Symbol und fügt ihn hier hinzu.",
+    "foldersTitle": "Überwachte Ordner",
+    "emptyTitle": "Noch keine Auto-Konvertierungsordner",
+    "emptyBody": "Klicken Sie oben auf Ordner hinzufügen… oder benennen Sie im Datei-Explorer einen Ordner wie {{example}} um.",
+    "statusWatching": "Aktiv",
+    "statusConverting": "Konvertiert ({{active}})",
+    "statusPaused": "Pausiert",
+    "statusMissing": "Ordner fehlt oder wurde verschoben",
+    "needsFfmpeg": "Benötigt FFmpeg",
+    "showFolder": "Anzeigen",
+    "showFolderLabel": "{{name}} im Datei-Explorer anzeigen",
+    "toggleFolder": "Dateien in {{name}} automatisch konvertieren",
+    "removeFolder": "{{name}} entfernen",
+    "targetLabel": "Zielformat",
+    "originalsLabel": "Originale",
+    "keepOriginals": "Originale behalten",
+    "recycleOriginals": "In den Papierkorb verschieben",
+    "optionsBtn": "Optionen",
+    "overwriteLabel": "Vorhandene Ausgabedateien überschreiben",
+    "allowLargeLabel": "Dateien über 100 MB konvertieren",
+    "scanNow": "Vorhandene Dateien jetzt konvertieren",
+    "scanStarted": "Wird geprüft…"
   }
 }

@@ -337,7 +337,9 @@
     "updateRetry": "Try again",
     "updateInstall": "Download and restart",
     "notWatched": "Not watched right now",
-    "notWatchedTitle": "This folder cannot be watched right now: it may be missing, on a drive that is not connected, or unreachable on the network. Renames there do not convert until it is back; ZeroConverter keeps trying."
+    "notWatchedTitle": "This folder cannot be watched right now: it may be missing, on a drive that is not connected, or unreachable on the network. Renames there do not convert until it is back; ZeroConverter keeps trying.",
+    "autoConvertSection": "Auto-convert",
+    "suffixWatch": "Auto-convert files placed in that folder"
   },
   "sound": {
     "silver": "Silver",
@@ -463,5 +465,35 @@
       "Plan": "Preparing",
       "Execute": "Converting"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "Choose a folder to auto-convert",
+    "masterTitle": "Auto-convert folders",
+    "masterDesc": "Files copied, moved, or saved into these folders convert automatically to each folder's target format.",
+    "badgeTitle": "Folder icon badge",
+    "badgeDesc": "Shows a small format badge on active auto-convert folders in File Explorer.",
+    "explorerTipTitle": "Quick setup from File Explorer",
+    "explorerTipBody": "Rename any folder to {{example}} (or create a new folder ending in {{bang}}). ZeroConverter restores the clean folder name, marks its icon, and adds it here.",
+    "foldersTitle": "Watched folders",
+    "emptyTitle": "No auto-convert folders yet",
+    "emptyBody": "Click Add folder… above, or rename a folder in File Explorer like {{example}}.",
+    "statusWatching": "Watching",
+    "statusConverting": "Converting ({{active}})",
+    "statusPaused": "Paused",
+    "statusMissing": "Folder missing or moved",
+    "needsFfmpeg": "Needs FFmpeg",
+    "showFolder": "Show",
+    "showFolderLabel": "Show {{name}} in File Explorer",
+    "toggleFolder": "Auto-convert files in {{name}}",
+    "removeFolder": "Remove {{name}}",
+    "targetLabel": "Convert to",
+    "originalsLabel": "Originals",
+    "keepOriginals": "Keep originals",
+    "recycleOriginals": "Move to Recycle Bin",
+    "optionsBtn": "Options",
+    "overwriteLabel": "Overwrite existing output files",
+    "allowLargeLabel": "Convert files over 100 MB",
+    "scanNow": "Convert existing files now",
+    "scanStarted": "Scanning…"
   }
 }

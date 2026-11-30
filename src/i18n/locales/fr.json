@@ -342,7 +342,9 @@
     "updateRetry": "Réessayer",
     "updateInstall": "Télécharger et redémarrer",
     "notWatched": "Non surveillé pour l'instant",
-    "notWatchedTitle": "Ce dossier ne peut pas être surveillé pour l'instant : il manque peut-être, se trouve sur un lecteur non connecté ou est injoignable sur le réseau. Les renommages n'y sont pas convertis tant qu'il n'est pas revenu ; ZeroConverter continue d'essayer."
+    "notWatchedTitle": "Ce dossier ne peut pas être surveillé pour l'instant : il manque peut-être, se trouve sur un lecteur non connecté ou est injoignable sur le réseau. Les renommages n'y sont pas convertis tant qu'il n'est pas revenu ; ZeroConverter continue d'essayer.",
+    "autoConvertSection": "Conversion auto",
+    "suffixWatch": "Convertir automatiquement les fichiers déposés dans ce dossier"
   },
   "sound": {
     "silver": "Argent",
@@ -472,5 +474,35 @@
       "Plan": "Préparation",
       "Execute": "Conversion"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "Choisir un dossier à convertir automatiquement",
+    "masterTitle": "Dossiers à conversion automatique",
+    "masterDesc": "Les fichiers copiés, déplacés ou enregistrés dans ces dossiers sont automatiquement convertis vers le format cible de chaque dossier.",
+    "badgeTitle": "Badge sur l'icône du dossier",
+    "badgeDesc": "Affiche un petit badge de format sur les dossiers actifs dans l'Explorateur de fichiers.",
+    "explorerTipTitle": "Configuration rapide depuis l'Explorateur de fichiers",
+    "explorerTipBody": "Renommez un dossier en {{example}} (ou créez un dossier terminé par {{bang}}). ZeroConverter rétablit le nom propre du dossier, marque son icône et l'ajoute ici.",
+    "foldersTitle": "Dossiers surveillés",
+    "emptyTitle": "Aucun dossier à conversion automatique",
+    "emptyBody": "Cliquez sur Ajouter un dossier… ci-dessus ou renommez un dossier comme {{example}} dans l'Explorateur de fichiers.",
+    "statusWatching": "Actif",
+    "statusConverting": "Conversion ({{active}})",
+    "statusPaused": "En pause",
+    "statusMissing": "Dossier introuvable ou déplacé",
+    "needsFfmpeg": "Nécessite FFmpeg",
+    "showFolder": "Ouvrir",
+    "showFolderLabel": "Afficher {{name}} dans l'Explorateur de fichiers",
+    "toggleFolder": "Convertir automatiquement les fichiers de {{name}}",
+    "removeFolder": "Retirer {{name}}",
+    "targetLabel": "Convertir en",
+    "originalsLabel": "Originaux",
+    "keepOriginals": "Conserver les originaux",
+    "recycleOriginals": "Envoyer à la Corbeille",
+    "optionsBtn": "Options",
+    "overwriteLabel": "Remplacer les fichiers de sortie existants",
+    "allowLargeLabel": "Convertir les fichiers de plus de 100 MB",
+    "scanNow": "Convertir les fichiers existants maintenant",
+    "scanStarted": "Analyse…"
   }
 }

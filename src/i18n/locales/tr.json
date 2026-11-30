@@ -337,7 +337,9 @@
     "updateRetry": "Yeniden dene",
     "updateInstall": "İndir ve yeniden başlat",
     "notWatched": "Şu anda izlenmiyor",
-    "notWatchedTitle": "Bu klasör şu anda izlenemiyor: silinmiş, bağlı olmayan bir sürücüde ya da ağda erişilemez olabilir. Geri gelene kadar oradaki yeniden adlandırmalar dönüştürülmez; ZeroConverter denemeyi sürdürür."
+    "notWatchedTitle": "Bu klasör şu anda izlenemiyor: silinmiş, bağlı olmayan bir sürücüde ya da ağda erişilemez olabilir. Geri gelene kadar oradaki yeniden adlandırmalar dönüştürülmez; ZeroConverter denemeyi sürdürür.",
+    "autoConvertSection": "Otomatik dönüştürme",
+    "suffixWatch": "O klasöre bırakılan dosyaları otomatik dönüştür"
   },
   "sound": {
     "silver": "Gümüş",
@@ -463,5 +465,35 @@
       "Plan": "Hazırlanıyor",
       "Execute": "Dönüştürme"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "Otomatik dönüştürülecek klasörü seçin",
+    "masterTitle": "Klasörleri otomatik dönüştür",
+    "masterDesc": "Bu klasörlere kopyalanan, taşınan veya kaydedilen dosyalar klasörün hedef biçimine otomatik dönüştürülür.",
+    "badgeTitle": "Klasör simgesi rozeti",
+    "badgeDesc": "Dosya Gezgini'nde etkin otomatik dönüştürme klasörlerinin sağ altında biçim rozeti gösterir.",
+    "explorerTipTitle": "Dosya Gezgini'nden hızlı kurulum",
+    "explorerTipBody": "Herhangi bir klasörü {{example}} olarak yeniden adlandırın (veya sonuna {{bang}} ekleyerek yeni klasör oluşturun). ZeroConverter klasörün temiz adını geri koyar, simgesini işaretler ve buraya ekler.",
+    "foldersTitle": "İzlenen klasörler",
+    "emptyTitle": "Henüz otomatik dönüştürme klasörü yok",
+    "emptyBody": "Yukarıdaki Klasör ekle… düğmesine tıklayın veya Dosya Gezgini'nde bir klasörü {{example}} gibi adlandırın.",
+    "statusWatching": "İzleniyor",
+    "statusConverting": "Dönüştürülüyor ({{active}})",
+    "statusPaused": "Duraklatıldı",
+    "statusMissing": "Klasör taşınmış veya silinmiş",
+    "needsFfmpeg": "FFmpeg gerekli",
+    "showFolder": "Göster",
+    "showFolderLabel": "{{name}} klasörünü Dosya Gezgini'nde göster",
+    "toggleFolder": "{{name}} klasöründe otomatik dönüştürme",
+    "removeFolder": "{{name}} klasörünü kaldır",
+    "targetLabel": "Hedef biçim",
+    "originalsLabel": "Orijinal dosyalar",
+    "keepOriginals": "Orijinalleri koru",
+    "recycleOriginals": "Geri Dönüşüm Kutusu'na taşı",
+    "optionsBtn": "Seçenekler",
+    "overwriteLabel": "Var olan çıktı dosyalarının üzerine yaz",
+    "allowLargeLabel": "100 MB üzerindeki dosyaları dönüştür",
+    "scanNow": "Mevcut dosyaları şimdi dönüştür",
+    "scanStarted": "Taranıyor…"
   }
 }

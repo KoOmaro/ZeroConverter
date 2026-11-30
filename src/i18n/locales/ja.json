@@ -332,7 +332,9 @@
     "updateRetry": "もう一度試す",
     "updateInstall": "ダウンロードして再起動",
     "notWatched": "現在は監視されていません",
-    "notWatchedTitle": "このフォルダーは現在監視できません。存在しないか、接続されていないドライブにあるか、ネットワーク上で到達できない可能性があります。戻るまでそこでの名前変更は変換されません。ZeroConverter は再試行を続けます。"
+    "notWatchedTitle": "このフォルダーは現在監視できません。存在しないか、接続されていないドライブにあるか、ネットワーク上で到達できない可能性があります。戻るまでそこでの名前変更は変換されません。ZeroConverter は再試行を続けます。",
+    "autoConvertSection": "自動変換",
+    "suffixWatch": "そのフォルダーに入れたファイルを自動変換する"
   },
   "sound": {
     "silver": "シルバー",
@@ -454,5 +456,35 @@
       "Plan": "準備",
       "Execute": "変換"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "自動変換するフォルダーを選択",
+    "masterTitle": "フォルダーの自動変換",
+    "masterDesc": "これらのフォルダーにコピー、移動、保存されたファイルは、フォルダーごとの出力形式へ自動的に変換されます。",
+    "badgeTitle": "フォルダーアイコンのバッジ",
+    "badgeDesc": "エクスプローラー上で有効な自動変換フォルダーに形式バッジを表示します。",
+    "explorerTipTitle": "エクスプローラーからのクイック設定",
+    "explorerTipBody": "フォルダー名を {{example}} に変更（または末尾に {{bang}} を付けて新規作成）すると、ZeroConverter が元のきれいなフォルダー名に戻し、アイコンに印を付けてここへ追加します。",
+    "foldersTitle": "監視中のフォルダー",
+    "emptyTitle": "自動変換フォルダーはまだありません",
+    "emptyBody": "上の「フォルダーを追加…」をクリックするか、エクスプローラーでフォルダー名を {{example}} のように変更してください。",
+    "statusWatching": "監視中",
+    "statusConverting": "変換中 ({{active}})",
+    "statusPaused": "一時停止",
+    "statusMissing": "フォルダーが見つからないか移動されました",
+    "needsFfmpeg": "FFmpeg が必要",
+    "showFolder": "開く",
+    "showFolderLabel": "{{name}} をエクスプローラーで表示",
+    "toggleFolder": "{{name}} の自動変換を切り替え",
+    "removeFolder": "{{name}} を削除",
+    "targetLabel": "変換先",
+    "originalsLabel": "元のファイル",
+    "keepOriginals": "元のファイルを残す",
+    "recycleOriginals": "ごみ箱へ移動",
+    "optionsBtn": "オプション",
+    "overwriteLabel": "既存の出力ファイルを上書きする",
+    "allowLargeLabel": "100 MB を超えるファイルも変換する",
+    "scanNow": "既存のファイルを今すぐ変換",
+    "scanStarted": "スキャン中…"
   }
 }

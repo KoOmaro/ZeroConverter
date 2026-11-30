@@ -342,7 +342,9 @@
     "updateRetry": "Reintentar",
     "updateInstall": "Descargar y reiniciar",
     "notWatched": "No se vigila ahora",
-    "notWatchedTitle": "Esta carpeta no se puede vigilar ahora: puede que no exista, que esté en una unidad desconectada o que no se alcance en la red. Los cambios de nombre ahí no se convierten hasta que vuelva; ZeroConverter sigue intentándolo."
+    "notWatchedTitle": "Esta carpeta no se puede vigilar ahora: puede que no exista, que esté en una unidad desconectada o que no se alcance en la red. Los cambios de nombre ahí no se convierten hasta que vuelva; ZeroConverter sigue intentándolo.",
+    "autoConvertSection": "Conversión automática",
+    "suffixWatch": "Convertir automáticamente los archivos colocados en esa carpeta"
   },
   "sound": {
     "silver": "Plata",
@@ -472,5 +474,35 @@
       "Plan": "Preparación",
       "Execute": "Conversión"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "Elegir una carpeta para convertir automáticamente",
+    "masterTitle": "Carpetas de conversión automática",
+    "masterDesc": "Los archivos copiados, movidos o guardados en estas carpetas se convierten automáticamente al formato elegido para cada carpeta.",
+    "badgeTitle": "Insignia en el icono de carpeta",
+    "badgeDesc": "Muestra una pequeña insignia con el formato en las carpetas activas en el Explorador de archivos.",
+    "explorerTipTitle": "Configuración rápida desde el Explorador de archivos",
+    "explorerTipBody": "Cambia el nombre de cualquier carpeta a {{example}} (o crea una carpeta nueva terminada en {{bang}}). ZeroConverter restaura el nombre limpio, marca su icono y la añade aquí.",
+    "foldersTitle": "Carpetas vigiladas",
+    "emptyTitle": "Aún no hay carpetas de conversión automática",
+    "emptyBody": "Haz clic en Añadir carpeta… arriba o cambia el nombre de una carpeta en el Explorador de archivos como {{example}}.",
+    "statusWatching": "Activa",
+    "statusConverting": "Convirtiendo ({{active}})",
+    "statusPaused": "En pausa",
+    "statusMissing": "Carpeta movida o eliminada",
+    "needsFfmpeg": "Requiere FFmpeg",
+    "showFolder": "Mostrar",
+    "showFolderLabel": "Mostrar {{name}} en el Explorador de archivos",
+    "toggleFolder": "Convertir automáticamente en {{name}}",
+    "removeFolder": "Quitar {{name}}",
+    "targetLabel": "Convertir a",
+    "originalsLabel": "Originales",
+    "keepOriginals": "Conservar originales",
+    "recycleOriginals": "Mover a la Papelera de reciclaje",
+    "optionsBtn": "Opciones",
+    "overwriteLabel": "Sobrescribir archivos de salida existentes",
+    "allowLargeLabel": "Convertir archivos de más de 100 MB",
+    "scanNow": "Convertir archivos existentes ahora",
+    "scanStarted": "Analizando…"
   }
 }

@@ -90,6 +90,24 @@ let ffmpegInstalled = false;
 let keepOriginal = false;
 let extraFolders: string[] = [];
 let ffmpegCancelled = false;
+let watchFoldersEnabled = true;
+let watchFolderBadges = true;
+let watchFolderRules: Array<Record<string, unknown>> = [
+  {
+    id: "preview-webp",
+    enabled: true,
+    path: "D:\\Projects\\Hollow Tide\\Art\\WebExports",
+    target_format: "webp",
+    recycle_original: false,
+    overwrite: false,
+    allow_large: false,
+    options: { webp_mode: "lossy", quality: 90 },
+    watching: true,
+    missing_paused: false,
+    active_jobs: 0,
+    needs_ffmpeg: false,
+  },
+];
 
 function fakeFfmpegInstall(channel: { id: number }): Promise<unknown> {
   const internals = (window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }).__TAURI_INTERNALS__;
@@ -197,6 +215,44 @@ export function installBrowserPreviewMock() {
       case "update_status":
         return { auto_update: true, available: null };
       case "update_check":
+        return null;
+      case "watch_folders_status":
+        return {
+          enabled: watchFoldersEnabled,
+          folder_badges: watchFolderBadges,
+          rules: watchFolderRules,
+        };
+      case "watch_folders_set_enabled":
+        watchFoldersEnabled = Boolean((args as { enabled?: boolean })?.enabled);
+        return null;
+      case "watch_folders_set_badges":
+        watchFolderBadges = Boolean((args as { enabled?: boolean })?.enabled);
+        return null;
+      case "watch_folders_save_rule": {
+        const incoming = (args as { rule: Record<string, unknown> }).rule;
+        const id = String(incoming.id || `rule-${Date.now()}`);
+        const next = {
+          ...incoming,
+          id,
+          watching: Boolean(incoming.enabled) && watchFoldersEnabled,
+          missing_paused: false,
+          active_jobs: 0,
+          needs_ffmpeg: ["mp4", "mkv", "mov", "webm", "m4a", "aac"].includes(
+            String(incoming.target_format ?? ""),
+          ),
+        };
+        const idx = watchFolderRules.findIndex((r) => r.id === id || r.path === incoming.path);
+        if (idx >= 0) watchFolderRules[idx] = next;
+        else watchFolderRules = [...watchFolderRules, next];
+        return next;
+      }
+      case "watch_folders_remove_rule": {
+        const id = (args as { id: string }).id;
+        watchFolderRules = watchFolderRules.filter((r) => r.id !== id);
+        return null;
+      }
+      case "watch_folders_scan_now":
+      case "watch_folders_open_folder":
         return null;
       case "receipt_current": {
         // What the Rust side sends for a finished rename, worded from the same catalog.

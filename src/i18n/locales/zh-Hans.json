@@ -332,7 +332,9 @@
     "updateRetry": "重试",
     "updateInstall": "下载并重启",
     "notWatched": "当前未在监视",
-    "notWatchedTitle": "当前无法监视此文件夹：它可能已不存在、位于未连接的驱动器上，或在网络上无法访问。在它恢复之前，其中的重命名不会被转换；ZeroConverter 会持续重试。"
+    "notWatchedTitle": "当前无法监视此文件夹：它可能已不存在、位于未连接的驱动器上，或在网络上无法访问。在它恢复之前，其中的重命名不会被转换；ZeroConverter 会持续重试。",
+    "autoConvertSection": "自动转换",
+    "suffixWatch": "自动转换放入该文件夹的文件"
   },
   "sound": {
     "silver": "银色",
@@ -454,5 +456,35 @@
       "Plan": "准备",
       "Execute": "转换"
     }
+  },
+  "autoConvert": {
+    "pickFolder": "选择要自动转换的文件夹",
+    "masterTitle": "自动转换文件夹",
+    "masterDesc": "复制、移动或保存到这些文件夹中的文件会自动转换为各文件夹设定的目标格式。",
+    "badgeTitle": "文件夹图标角标",
+    "badgeDesc": "在文件资源管理器中为启用的自动转换文件夹显示格式角标。",
+    "explorerTipTitle": "在文件资源管理器中快速设置",
+    "explorerTipBody": "将任意文件夹重命名为 {{example}}（或新建以 {{bang}} 结尾的文件夹），ZeroConverter 会恢复干净的文件夹名称、标记图标并添加到此处。",
+    "foldersTitle": "监控的文件夹",
+    "emptyTitle": "尚无自动转换文件夹",
+    "emptyBody": "点击上方的“添加文件夹…”，或在文件资源管理器中将文件夹重命名为 {{example}}。",
+    "statusWatching": "监控中",
+    "statusConverting": "正在转换 ({{active}})",
+    "statusPaused": "已暂停",
+    "statusMissing": "文件夹缺失或已移动",
+    "needsFfmpeg": "需要 FFmpeg",
+    "showFolder": "打开",
+    "showFolderLabel": "在文件资源管理器中显示 {{name}}",
+    "toggleFolder": "自动转换 {{name}} 中的文件",
+    "removeFolder": "移除 {{name}}",
+    "targetLabel": "转换为",
+    "originalsLabel": "原始文件",
+    "keepOriginals": "保留原文件",
+    "recycleOriginals": "移至回收站",
+    "optionsBtn": "选项",
+    "overwriteLabel": "覆盖已有的输出文件",
+    "allowLargeLabel": "转换超过 100 MB 的文件",
+    "scanNow": "立即转换现有文件",
+    "scanStarted": "扫描中…"
   }
 }
