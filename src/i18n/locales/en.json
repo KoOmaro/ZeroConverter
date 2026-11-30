@@ -121,7 +121,8 @@
     "nothingReadable": "None of these files can be read. Add images, textures, HDR or audio.",
     "skipped_one": "{{count}} file can't be read and will be skipped.",
     "skipped_other": "{{count}} files can't be read and will be skipped.",
-    "fixOption": "An option has a value that cannot be used. Fix it to convert."
+    "fixOption": "An option has a value that cannot be used. Fix it to convert.",
+    "missingOption": "{{label}}: enter a whole number from {{min}} to {{max}}."
   },
   "queue": {
     "title": "Queue",

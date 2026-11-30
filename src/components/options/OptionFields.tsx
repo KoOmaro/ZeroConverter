@@ -2,21 +2,9 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { OptionSpecDto, OptionValue } from "../../application/converterTypes";
-import { draftKey, isVisible, parseNumberDraft, valueOf, type DraftError, type OptionValues } from "../../application/outputOptions.mjs";
+import { draftKey, isRequiredWhenShown, isVisible, optionLabel, parseNumberDraft, valueOf, type DraftError, type OptionValues } from "../../application/outputOptions.mjs";
 
-/**
- * Draws the options the engine declares for one target format. Which
- * controls appear, their bounds and defaults all come from the specs; this
- * file only decides how each kind of control looks. A new option in the
- * engine shows up here with no change, labelled from `option.<key>` in the
- * catalogs (or its key, until it has a label).
- */
-
-const humanize = (key: string) => key.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
-
-export function optionLabel(t: TFunction, spec: OptionSpecDto): string {
-  return t(`option.${spec.key}.label`, { defaultValue: humanize(spec.key) });
-}
+export { optionLabel };
 
 /** How one value reads in a list or a summary: "320 kbps", "48 kHz", "Mono", "Original". */
 export function valueLabel(t: TFunction, spec: OptionSpecDto, value: OptionValue): string {
@@ -63,9 +51,10 @@ const NumberField: React.FC<FieldProps> = ({ spec, value, onChange, onDraftError
   const { t } = useTranslation();
   const label = optionLabel(t, spec);
   const shown = typeof value === "number" ? String(value) : "";
-  // Back after the rail was folded: the text in error and its message return.
+  const required = isRequiredWhenShown(spec);
   const [draft, setDraft] = React.useState(savedDraft?.text ?? shown);
   const [error, setError] = React.useState<"integer" | "range" | null>(savedDraft?.error ?? null);
+  const [touched, setTouched] = React.useState(false);
 
   // The value changed from elsewhere (Fit to 256): show it. Typing never changes
   // the value while the draft is in error, so a change then is always outside.
@@ -86,8 +75,9 @@ const NumberField: React.FC<FieldProps> = ({ spec, value, onChange, onDraftError
   // An unmounted field keeps its error: the owner drops it only when the
   // option leaves the panel (`liveDrafts`), not when the rail is folded.
 
+  const missing = required && !error && draft.trim() === "";
   const errorId = `${id}-error`;
-  const message = error === "range"
+  const message = error === "range" || (missing && touched)
     ? t("option.invalidRange", { min: spec.min, max: spec.max })
     : error === "integer" ? t("option.invalidInteger") : null;
   return (
@@ -100,21 +90,25 @@ const NumberField: React.FC<FieldProps> = ({ spec, value, onChange, onDraftError
         autoComplete="off"
         min={spec.min}
         max={spec.max}
+        required={required || undefined}
+        aria-required={required || undefined}
         placeholder={t(`option.${spec.key}.placeholder`, { defaultValue: label })}
         aria-label={compact ? label : undefined}
         aria-invalid={message ? true : undefined}
         aria-describedby={message ? errorId : undefined}
         disabled={disabled}
         value={draft}
+        onBlur={() => setTouched(true)}
         onChange={(e) => {
           const text = e.target.value;
           const parsed = parseNumberDraft(spec, text, e.target.validity.badInput);
+          setTouched(true);
           setDraft(text);
           setError(parsed.error ?? null);
           onDraftError?.(spec, parsed.error ? { text, error: parsed.error } : null);
           if (!parsed.error) onChange(parsed.value);
         }}
-        className="zc-field"
+        className={`zc-field${missing && !message ? " !border-warning-border" : ""}`}
       />
       {message && (
         <p id={errorId} role="alert" className="text-[12px] leading-snug text-danger">{message}</p>

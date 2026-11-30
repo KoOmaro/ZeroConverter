@@ -121,7 +121,8 @@
     "nothingReadable": "Keine dieser Dateien lässt sich lesen. Füge Bilder, Texturen, HDR oder Audio hinzu.",
     "skipped_one": "{{count}} Datei lässt sich nicht lesen und wird übersprungen.",
     "skipped_other": "{{count}} Dateien lassen sich nicht lesen und werden übersprungen.",
-    "fixOption": "Eine Option hat einen Wert, der nicht verwendet werden kann. Korrigieren Sie ihn, um zu konvertieren."
+    "fixOption": "Eine Option hat einen Wert, der nicht verwendet werden kann. Korrigieren Sie ihn, um zu konvertieren.",
+    "missingOption": "{{label}}: Geben Sie eine ganze Zahl von {{min}} bis {{max}} ein."
   },
   "queue": {
     "title": "Warteschlange",

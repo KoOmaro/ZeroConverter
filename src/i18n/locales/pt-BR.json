@@ -124,7 +124,8 @@
     "skipped_one": "{{count}} arquivo não pode ser lido e será ignorado.",
     "skipped_many": "{{count}} de arquivos não podem ser lidos e serão ignorados.",
     "skipped_other": "{{count}} arquivos não podem ser lidos e serão ignorados.",
-    "fixOption": "Uma opção tem um valor que não pode ser usado. Corrija-o para converter."
+    "fixOption": "Uma opção tem um valor que não pode ser usado. Corrija-o para converter.",
+    "missingOption": "{{label}}: digite um número inteiro de {{min}} a {{max}}."
   },
   "queue": {
     "title": "Fila",

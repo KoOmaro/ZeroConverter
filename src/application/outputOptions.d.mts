@@ -1,7 +1,15 @@
+import type { TFunction } from "i18next";
 import type { AppCapabilitiesDto, OptionSpecDto, OptionValue } from "./converterTypes";
 
 /** Chosen values per scope ("image", "audio:mp3"), then per option key. */
 export type OptionValues = Record<string, Record<string, OptionValue>>;
+
+export function optionLabel(t: TFunction, spec: OptionSpecDto): string;
+export function isRequiredWhenShown(spec: OptionSpecDto): boolean;
+export function missingRequiredSpecs(
+  sections: ReadonlyArray<{ family: string; target: string; specs: OptionSpecDto[] }>,
+  values: OptionValues
+): Array<{ family: string; target: string; spec: OptionSpecDto }>;
 
 export function optionSpecsFor(
   capabilities: AppCapabilitiesDto | null,

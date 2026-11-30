@@ -124,7 +124,8 @@
     "skipped_one": "{{count}} archivo no se puede leer y se omitirá.",
     "skipped_many": "{{count}} de archivos no se pueden leer y se omitirán.",
     "skipped_other": "{{count}} archivos no se pueden leer y se omitirán.",
-    "fixOption": "Una opción tiene un valor que no se puede usar. Corrígelo para convertir."
+    "fixOption": "Una opción tiene un valor que no se puede usar. Corrígelo para convertir.",
+    "missingOption": "{{label}}: escribe un número entero entre {{min}} y {{max}}."
   },
   "queue": {
     "title": "Cola",

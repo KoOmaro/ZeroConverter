@@ -12,7 +12,7 @@
 //   The frontend sends user intent; the backend generates final output paths.
 // ==============================================================================
 import { useState, useCallback, useEffect, useRef, useMemo } from "react";
-import { draftKey, liveDrafts, optionSpecsFor, requestOptions, withValue, type DraftError, type OptionValues } from './outputOptions.mjs';
+import { draftKey, liveDrafts, missingRequiredSpecs, optionLabel, optionSpecsFor, requestOptions, withValue, type DraftError, type OptionValues } from './outputOptions.mjs';
 import i18n from "../i18n";
 import { confirmAction, pickInputFiles, pickOutputDirectory } from "../platform/tauri/dialogGateway";
 import { toAssetUrl } from "../platform/tauri/assetGateway";
@@ -203,6 +203,11 @@ export function useBatchConverter() {
     }
 
     const specs = optionSpecsFor(capabilities, activeFile.kind, fileFormat);
+    const section = [{ family: activeFile.kind, target: fileFormat, specs }];
+    if (liveDrafts(optionDrafts, section, optionValues).size > 0 || missingRequiredSpecs(section, optionValues).length > 0) {
+      setPreflightResult(null);
+      return;
+    }
     const req: BatchItemRequest = {
       ...requestOptions(specs, optionValues, activeFile.kind, fileFormat),
       input_path: activeFile.path,
@@ -228,7 +233,7 @@ export function useBatchConverter() {
       clearTimeout(timeout);
       latest.cancel();
     };
-  }, [pendingFiles, selectedPendingId, format, familyFormats, isMixedBatch, overwrite, outputDirectory, optionValues, capabilities]);
+  }, [pendingFiles, selectedPendingId, format, familyFormats, isMixedBatch, overwrite, outputDirectory, optionValues, optionDrafts, capabilities]);
 
   const handleJobEvent = useCallback((event: JobEventDto) => {
     switch (event.type) {
@@ -470,29 +475,41 @@ export function useBatchConverter() {
     });
   }, [capabilities, isSettingsLoaded, availableFormats, familyFormatOptions, format]);
 
-  // Typed numbers that cannot be sent block Convert while their option is in
-  // the panel, folded rail or not; one that leaves the panel is forgotten.
+  // Typed numbers that cannot be sent (or conditional numbers left blank) block
+  // Convert while their option is in the panel, folded rail or not.
   const liveOptionDrafts = useMemo(
     () => liveDrafts(optionDrafts, optionSections, optionValues),
     [optionDrafts, optionSections, optionValues],
+  );
+  const missingOptions = useMemo(
+    () => missingRequiredSpecs(optionSections, optionValues),
+    [optionSections, optionValues],
   );
   useEffect(() => {
     setOptionDrafts(prev => liveDrafts(prev, optionSections, optionValues));
   }, [optionSections, optionValues]);
 
   const canSubmit = useMemo(() => {
-    if (liveOptionDrafts.size > 0) return false;
+    if (liveOptionDrafts.size > 0 || missingOptions.length > 0) return false;
     const ready = pendingFiles.filter(f => f.status === "Ready" && f.kind !== "unknown");
     return ready.length > 0 && ready.every(file => {
       const selected = isMixedBatch ? familyFormats[file.kind] : format;
       return availableOutputFormats(capabilities, file.kind, [file.extension]).includes(selected);
     });
-  }, [pendingFiles, isMixedBatch, familyFormats, format, capabilities, liveOptionDrafts]);
+  }, [pendingFiles, isMixedBatch, familyFormats, format, capabilities, liveOptionDrafts, missingOptions]);
 
   /** Why Convert is unavailable, or what will be skipped, in plain words. */
   const submitHint = useMemo(() => {
-    if (pendingFiles.length === 0) return null;
     if (liveOptionDrafts.size > 0) return i18n.t("hint.fixOption");
+    if (missingOptions.length > 0) {
+      const { spec } = missingOptions[0];
+      return i18n.t("hint.missingOption", {
+        label: optionLabel(i18n.t, spec),
+        min: spec.min,
+        max: spec.max,
+      });
+    }
+    if (pendingFiles.length === 0) return null;
     const ready = pendingFiles.filter(f => f.status === "Ready" && f.kind !== "unknown");
     const skipped = pendingFiles.length - ready.length;
     const blocked = ready.find(file => {

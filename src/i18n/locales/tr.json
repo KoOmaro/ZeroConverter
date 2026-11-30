@@ -121,7 +121,8 @@
     "nothingReadable": "Bu dosyaların hiçbiri okunamıyor. Görsel, doku, HDR veya ses dosyası ekleyin.",
     "skipped_one": "{{count}} dosya okunamıyor, atlanacak.",
     "skipped_other": "{{count}} dosya okunamıyor, atlanacak.",
-    "fixOption": "Bir seçeneğin değeri kullanılamıyor. Dönüştürmek için düzeltin."
+    "fixOption": "Bir seçeneğin değeri kullanılamıyor. Dönüştürmek için düzeltin.",
+    "missingOption": "{{label}}: {{min}} ile {{max}} arasında bir tam sayı girin."
   },
   "queue": {
     "title": "Kuyruk",

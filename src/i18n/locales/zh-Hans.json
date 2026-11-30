@@ -118,7 +118,8 @@
     "cannotConvert": "{{name}} 无法转换为 {{format}}。请换一种格式，或移除该文件。",
     "nothingReadable": "这些文件都无法读取。请添加图片、纹理、HDR 或音频。",
     "skipped_other": "有 {{count}} 个文件无法读取，将被跳过。",
-    "fixOption": "有一个选项的值无法使用。请修正后再转换。"
+    "fixOption": "有一个选项的值无法使用。请修正后再转换。",
+    "missingOption": "{{label}}：请输入 {{min}} 到 {{max}} 之间的整数。"
   },
   "queue": {
     "title": "队列",

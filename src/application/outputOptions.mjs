@@ -9,6 +9,38 @@
  * scope "format" (quality, bitrate) is remembered for each target.
  */
 
+const humanize = (key) => key.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+/** Translated label for `spec`, falling back to a readable form of its key. */
+export function optionLabel(t, spec) {
+  return t(`option.${spec.key}.label`, { defaultValue: humanize(spec.key) });
+}
+
+/** True when a number field switched on by another option must be filled in. */
+export function isRequiredWhenShown(spec) {
+  return spec.control === "number" && spec.default === null && Boolean(spec.show_when);
+}
+
+/**
+ * Visible options in `sections` ({ family, target, specs }) that still need a
+ * number before Convert can run, in display order.
+ */
+export function missingRequiredSpecs(sections, values) {
+  const missing = [];
+  for (const { family, target, specs } of sections) {
+    for (const spec of specs) {
+      if (
+        isRequiredWhenShown(spec) &&
+        isVisible(spec, specs, values, family, target) &&
+        valueOf(spec, values, family, target) === null
+      ) {
+        missing.push({ family, target, spec });
+      }
+    }
+  }
+  return missing;
+}
+
 /** The specs for converting a `family` file to `target`, in display order. */
 export function optionSpecsFor(capabilities, family, target) {
   const fam = capabilities?.families.find((f) => f.family === family);

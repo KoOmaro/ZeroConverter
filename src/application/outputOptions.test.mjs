@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  draftKey, isAllowed, isVisible, liveDrafts, migrateLegacySettings, optionSpecsFor, parseNumberDraft, quickRequest, requestOptions, valueOf, withValue,
+  draftKey, isAllowed, isRequiredWhenShown, isVisible, liveDrafts, migrateLegacySettings, missingRequiredSpecs, optionSpecsFor, parseNumberDraft, quickRequest, requestOptions, valueOf, withValue,
 } from "./outputOptions.mjs";
 
 // Shaped like get_app_capabilities; the option specs are the engine's.
@@ -140,4 +140,20 @@ test("a typed-number error stays until its option leaves the panel, not when the
   assert.equal(liveDrafts(drafts, [png], withValue(values, resizeMode, "image", "png", "none")).size, 0);
   assert.equal(liveDrafts(drafts, [{ family: "image", target: "jpg", specs: [quality, resizeMode, resizeWidth] }], values).size, 0);
   assert.equal(liveDrafts(drafts, [], values).size, 0);
+});
+
+test("conditional unset numbers block Convert while visible and empty", () => {
+  const maxHeight = { key: "max_height", type: "integer", control: "number", min: 144, max: 4320, presets: [1080, 720], default: null, unit: "p", scope: "format", quick: true };
+  assert.equal(isRequiredWhenShown(resizeWidth), true);
+  assert.equal(isRequiredWhenShown(maxHeight), false, "unswitched optional numbers keep null as Original");
+  assert.equal(isRequiredWhenShown(bitrate), false);
+
+  const section = [{ family: "image", target: "png", specs: [resizeMode, resizeWidth] }];
+  assert.deepEqual(missingRequiredSpecs(section, {}), [], "hidden while resize_mode is none");
+
+  const switchedOn = withValue({}, resizeMode, "image", "png", "max_width");
+  assert.deepEqual(missingRequiredSpecs(section, switchedOn), [{ family: "image", target: "png", spec: resizeWidth }]);
+
+  const filled = withValue(switchedOn, resizeWidth, "image", "png", 1024);
+  assert.deepEqual(missingRequiredSpecs(section, filled), []);
 });

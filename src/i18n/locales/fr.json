@@ -124,7 +124,8 @@
     "skipped_one": "{{count}} fichier est illisible et sera ignoré.",
     "skipped_many": "{{count}} de fichiers sont illisibles et seront ignorés.",
     "skipped_other": "{{count}} fichiers sont illisibles et seront ignorés.",
-    "fixOption": "Une option a une valeur inutilisable. Corrigez-la pour convertir."
+    "fixOption": "Une option a une valeur inutilisable. Corrigez-la pour convertir.",
+    "missingOption": "{{label}} : saisissez un nombre entier entre {{min}} et {{max}}."
   },
   "queue": {
     "title": "File d'attente",

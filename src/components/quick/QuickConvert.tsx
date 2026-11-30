@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { quickJob, type QuickJobInfo } from "../../application/renameConvert";
-import { draftKey, liveDrafts, quickRequest, withValue, type DraftError, type OptionValues } from "../../application/outputOptions.mjs";
+import { draftKey, liveDrafts, missingRequiredSpecs, quickRequest, withValue, type DraftError, type OptionValues } from "../../application/outputOptions.mjs";
 import { loadQuickState } from "../../application/quickState.mjs";
 import { OptionFields } from "../options/OptionFields";
 
@@ -60,7 +60,8 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
   // Only drafts of options still shown block; one hidden by its switch is forgotten.
   const section = ready ? [{ family: info.family, target: info.target, specs }] : [];
   const blocking = ready ? liveDrafts(drafts, section, values) : drafts;
-  const canConvert = !!request?.ok && blocking.size === 0;
+  const missing = ready ? missingRequiredSpecs(section, values) : [];
+  const canConvert = !!request?.ok && blocking.size === 0 && missing.length === 0;
   useEffect(() => {
     if (ready) setDrafts((prev) => liveDrafts(prev, section, values));
   }, [ready, values]);
