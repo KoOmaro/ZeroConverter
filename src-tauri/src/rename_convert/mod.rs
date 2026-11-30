@@ -11,7 +11,7 @@ pub mod apply;
 mod desktop;
 pub(crate) mod queue;
 pub mod rule;
-mod shell_notice;
+pub(crate) mod shell_notice;
 pub mod watch;
 
 use crate::core::app_error::AppError;

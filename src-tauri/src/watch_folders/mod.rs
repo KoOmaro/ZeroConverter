@@ -27,7 +27,7 @@ use state::{
     file_index_id, is_self_produced, record_self_produced, stamp_from_open_file, SourceStamp,
     StampKind, WatchStateStore,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -118,6 +118,20 @@ struct WatchTask {
     claim: rename_convert::Claim,
 }
 
+struct OutputClaim {
+    reserved: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for OutputClaim {
+    fn drop(&mut self) {
+        self.reserved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
 pub struct WatchFolders {
     registry: Arc<ConverterRegistry>,
     rename_convert: Arc<RenameConvert>,
@@ -129,6 +143,7 @@ pub struct WatchFolders {
     live: Mutex<HashMap<String, LiveRule>>,
     store: Mutex<WatchStateStore>,
     batches: Mutex<HashMap<String, WatchBatch>>,
+    reserved_outputs: Arc<Mutex<HashSet<String>>>,
     raw_tx: OnceLock<Sender<RawWatchMsg>>,
     ffmpeg_slots: Slots,
     queue: queue::WorkQueue<WatchTask>,
@@ -148,10 +163,69 @@ impl WatchFolders {
             live: Mutex::new(HashMap::new()),
             store: Mutex::new(WatchStateStore::default()),
             batches: Mutex::new(HashMap::new()),
+            reserved_outputs: Arc::new(Mutex::new(HashSet::new())),
             raw_tx: OnceLock::new(),
             ffmpeg_slots: Slots::new(1),
             queue: queue::WorkQueue::new(workers, MAX_QUEUED_WATCH_JOBS, WORKER_IDLE),
         })
+    }
+
+    /// Reserves a conflict-free output path across concurrent worker threads so
+    /// same-stem inputs (`ab.jpg` + `ab.png`) never collide on `ab.webp`.
+    fn reserve_output_path(
+        &self,
+        base_out: &Path,
+        overwrite: bool,
+        same_as_input: bool,
+    ) -> (PathBuf, OutputClaim) {
+        let mut reserved = self
+            .reserved_outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let stem = base_out
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file");
+        let ext = base_out.extension().and_then(|s| s.to_str()).unwrap_or("");
+
+        let allow_existing_base = overwrite && !same_as_input;
+        let base_key = norm_path_key(&base_out.to_string_lossy());
+        if (allow_existing_base || !base_out.exists()) && !reserved.contains(&base_key) {
+            reserved.insert(base_key.clone());
+            return (
+                base_out.to_path_buf(),
+                OutputClaim {
+                    reserved: Arc::clone(&self.reserved_outputs),
+                    key: base_key,
+                },
+            );
+        }
+
+        for i in 2..10_000 {
+            let candidate = base_out.with_file_name(format!("{stem} ({i}).{ext}"));
+            let key = norm_path_key(&candidate.to_string_lossy());
+            if !candidate.exists() && !reserved.contains(&key) {
+                reserved.insert(key.clone());
+                return (
+                    candidate,
+                    OutputClaim {
+                        reserved: Arc::clone(&self.reserved_outputs),
+                        key,
+                    },
+                );
+            }
+        }
+
+        let fallback = apply::free_name(base_out);
+        let key = norm_path_key(&fallback.to_string_lossy());
+        reserved.insert(key.clone());
+        (
+            fallback,
+            OutputClaim {
+                reserved: Arc::clone(&self.reserved_outputs),
+                key,
+            },
+        )
     }
 
     pub fn set_data_dir(&self, dir: PathBuf) {
@@ -786,6 +860,13 @@ impl WatchFolders {
                     self.record_batch_event(app, &rule, |b| b.counts.no_ffmpeg += 1);
                 }
             }
+            Err(AppError::Io(_)) => {
+                // Transient I/O contention: report in batch without permanently
+                // poisoning the stamp so a retry or rescan can still convert it.
+                if let Some(app) = app {
+                    self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
+                }
+            }
             Err(_) => {
                 self.record_stamp(&rule.id, file_key, stamp, StampKind::Failed);
                 if let Some(app) = app {
@@ -821,22 +902,21 @@ impl WatchFolders {
         let same_as_input = base_out
             .to_string_lossy()
             .eq_ignore_ascii_case(&input_path.to_string_lossy());
-        let final_path = if rule.overwrite && !same_as_input {
-            base_out
-        } else {
-            apply::free_name(&base_out)
-        };
+        let (mut final_path, mut _out_claim) =
+            self.reserve_output_path(&base_out, rule.overwrite, same_as_input);
+        let clobber = rule.overwrite
+            && !same_as_input
+            && final_path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&base_out.to_string_lossy());
 
         let mut opts = rule.options.clone();
         opts.entry("quality".to_string())
             .or_insert_with(|| 90.into());
-        opts.insert(
-            "overwrite".into(),
-            (rule.overwrite && !same_as_input).into(),
-        );
+        opts.insert("overwrite".into(), clobber.into());
         opts.insert("confirm_large".into(), true.into());
 
-        let req = ConversionRequest {
+        let mut req = ConversionRequest {
             family: family.clone(),
             input_path: input_path.to_string_lossy().into_owned(),
             output_path: final_path.to_string_lossy().into_owned(),
@@ -853,7 +933,19 @@ impl WatchFolders {
             progress: None,
         };
         record_self_produced(&final_path, &final_path);
-        let conv = convert(&self.registry, &req, &ctx)?;
+        let conv = match convert(&self.registry, &req, &ctx) {
+            Err(AppError::Io(_)) if !clobber && final_path.exists() => {
+                // External writer created `final_path` mid-conversion: pick the next free name.
+                let (next_path, next_claim) =
+                    self.reserve_output_path(&base_out, false, same_as_input);
+                final_path = next_path;
+                _out_claim = next_claim;
+                req.output_path = final_path.to_string_lossy().into_owned();
+                record_self_produced(&final_path, &final_path);
+                convert(&self.registry, &req, &ctx)?
+            }
+            other => other?,
+        };
         if !conv.success {
             return Err(AppError::Execute(conv.message));
         }
@@ -861,11 +953,17 @@ impl WatchFolders {
 
         let mut recycled = false;
         if rule.recycle_original && !same_as_input && final_path.is_file() {
-            let unchanged = admitted_id.is_none_or(|fid| apply::matches_identity(input_path, fid));
-            if unchanged {
-                recycled = recycle_source(input_path);
-            }
+            recycled = recycle_source(input_path, || {
+                admitted_id.is_none_or(|fid| apply::matches_identity(input_path, fid))
+            });
         }
+        #[cfg(not(test))]
+        rename_convert::shell_notice::file_converted(
+            input_path,
+            &final_path,
+            input_path,
+            !recycled,
+        );
         Ok((final_path, recycled))
     }
 
@@ -1026,14 +1124,31 @@ fn show_watch_batch_card(app: &AppHandle, b: WatchBatch) {
     );
 }
 
-fn recycle_source(path: &Path) -> bool {
+/// Sends `path` to the Recycle Bin, retrying briefly when Explorer's thumbnail
+/// cache (`dllhost.exe`) or antivirus still holds a transient handle. Re-verifies
+/// `still_same` before every attempt so a replacement file is never binned.
+fn recycle_source(path: &Path, still_same: impl Fn() -> bool) -> bool {
     #[cfg(not(test))]
     {
-        trash::delete(path).is_ok()
+        for attempt in 0..6 {
+            if !still_same() {
+                return false;
+            }
+            if trash::delete(path).is_ok() {
+                return true;
+            }
+            if !path.exists() {
+                return true;
+            }
+            if attempt < 5 {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        }
+        false
     }
     #[cfg(test)]
     {
-        std::fs::remove_file(path).is_ok()
+        still_same() && std::fs::remove_file(path).is_ok()
     }
 }
 
@@ -1226,5 +1341,86 @@ mod tests {
             !png.exists(),
             "original disposed when recycle_original=true"
         );
+    }
+
+    #[test]
+    fn concurrent_same_stem_inputs_convert_without_output_collision() {
+        let (wf, _data) = test_harness();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Batch");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let rule = WatchFolderRule {
+            id: "r-same-stem".into(),
+            enabled: true,
+            path: folder.to_string_lossy().into_owned(),
+            dir_id: file_index_id(&folder),
+            target_format: "webp".into(),
+            recycle_original: true,
+            overwrite: false,
+            allow_large: false,
+            options: serde_json::Map::new(),
+        };
+        wf.rules.lock().unwrap().push(rule.clone());
+
+        let png = folder.join("ab.png");
+        let jpg = folder.join("ab.jpg");
+        write_tiny_png(&png, [200, 30, 60, 255]);
+        image::RgbImage::from_pixel(8, 8, image::Rgb([30, 140, 220]))
+            .save_with_format(&jpg, image::ImageFormat::Jpeg)
+            .unwrap();
+
+        let s_png = quick_stamp(&png).unwrap();
+        let s_jpg = quick_stamp(&jpg).unwrap();
+        let c_png = wf.rename_convert.claim(&png).unwrap();
+        let c_jpg = wf.rename_convert.claim(&jpg).unwrap();
+
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let wf1 = Arc::clone(&wf);
+            let r1 = rule.clone();
+            let p1 = png.clone();
+            let b1 = &barrier;
+            scope.spawn(move || {
+                b1.wait();
+                wf1.execute_watch_task(
+                    None,
+                    WatchTask {
+                        rule: r1,
+                        path: p1,
+                        stamp: s_png,
+                        claim: c_png,
+                    },
+                );
+            });
+
+            let wf2 = Arc::clone(&wf);
+            let r2 = rule.clone();
+            let p2 = jpg.clone();
+            let b2 = &barrier;
+            scope.spawn(move || {
+                b2.wait();
+                wf2.execute_watch_task(
+                    None,
+                    WatchTask {
+                        rule: r2,
+                        path: p2,
+                        stamp: s_jpg,
+                        claim: c_jpg,
+                    },
+                );
+            });
+        });
+
+        assert!(
+            folder.join("ab.webp").is_file(),
+            "first output ab.webp must exist"
+        );
+        assert!(
+            folder.join("ab (2).webp").is_file(),
+            "second same-stem output ab (2).webp must exist without collision"
+        );
+        assert!(!png.exists(), "ab.png must be recycled");
+        assert!(!jpg.exists(), "ab.jpg must be recycled");
     }
 }
