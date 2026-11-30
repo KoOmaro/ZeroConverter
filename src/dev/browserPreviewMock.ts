@@ -10,13 +10,13 @@ const rw = (id: string, ext = id) => ({ id, canonical_extension: ext, aliases: [
 const ro = (id: string, ext = id) => ({ ...rw(id, ext), can_write: false });
 const wo = (id: string, ext = id) => ({ ...rw(id, ext), can_read: false });
 
+const viaFfmpeg = (id: string) => ({ ...rw(id), needs_ffmpeg: true });
+const woViaFfmpeg = (id: string) => ({ ...wo(id), needs_ffmpeg: true });
 const imageDescriptors = [
   rw("png"), rw("jpg"), rw("webp"), rw("bmp"), rw("tiff"), rw("ico"), rw("qoi"), rw("tga"), rw("avif"),
   rw("dds"), rw("ktx2"), rw("exr"), rw("hdr"), ro("svg"), ro("gif"), ro("psd"), ro("jxl"),
-  wo("pdf"),
+  wo("pdf"), woViaFfmpeg("mp4"), woViaFfmpeg("mkv"), woViaFfmpeg("mov"), woViaFfmpeg("webm"),
 ];
-// The engine marks the targets it writes through FFmpeg (`needs_ffmpeg`).
-const viaFfmpeg = (id: string) => ({ ...rw(id), needs_ffmpeg: true });
 const audioDescriptors = [rw("wav"), rw("mp3"), rw("flac"), rw("ogg"), rw("aiff"), rw("opus"), viaFfmpeg("aac"), viaFfmpeg("m4a")];
 
 const videoDescriptors = [

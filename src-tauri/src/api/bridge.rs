@@ -610,6 +610,8 @@ mod tests {
         assert!(!needs("audio", "wav"));
         assert!(!needs("audio", "ogg"));
         assert!(!needs("image", "png"));
+        assert!(needs("image", "mp4"));
+        assert!(needs("image", "webm"));
         assert!(needs("video", "mp4"));
         assert!(needs("video", "gif"));
         assert!(!needs("video", "avi"), "read only");
@@ -683,7 +685,10 @@ mod tests {
         assert!(gif_route.outputs.contains(&"bmp".to_string()));
         assert!(gif_route.outputs.contains(&"tiff".to_string()));
         assert!(gif_route.outputs.contains(&"ico".to_string()));
+        assert!(gif_route.outputs.contains(&"mp4".to_string()));
+        assert!(gif_route.outputs.contains(&"webm".to_string()));
         assert!(!gif_route.outputs.contains(&"gif".to_string()));
+        assert!(!svg_route.outputs.contains(&"mp4".to_string()));
         // PDF capability route truthfulness: every raster input can produce
         // a PDF page; SVG stays excluded.
         for input_id in &["png", "jpg", "webp", "gif", "ico", "bmp", "tiff"] {

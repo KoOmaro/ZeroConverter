@@ -169,6 +169,13 @@ fn capabilities_say_which_outputs_start_ffmpeg() {
     assert_eq!(needs("image", "png"), false);
     assert_eq!(needs("video", "mkv"), true);
 
+    let image_needing: Vec<Value> = family("image")["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["needs_ffmpeg"] == true)
+        .map(|f| f["id"].clone())
+        .collect();
     let audio_needing: Vec<Value> = family("audio")["formats"]
         .as_array()
         .unwrap()
@@ -182,7 +189,10 @@ fn capabilities_say_which_outputs_start_ffmpeg() {
         assert_eq!(entry["families"], serde_json::json!(["video"]));
         assert_eq!(
             entry["also_for"],
-            serde_json::json!([{ "family": "audio", "output_formats": audio_needing }]),
+            serde_json::json!([
+                { "family": "image", "output_formats": image_needing },
+                { "family": "audio", "output_formats": audio_needing }
+            ]),
             "{entry}"
         );
     }
@@ -294,6 +304,16 @@ fn the_v0_event_stream_keeps_its_shape() {
 fn advertised_image_options_are_accepted() {
     let dir = tempfile::tempdir().unwrap();
     png(&dir.path().join("red.png"));
+    {
+        let mut gif_file = std::fs::File::create(dir.path().join("dot.gif")).unwrap();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([200, 40, 40, 255]),
+        ))
+        .write_to(&mut gif_file, image::ImageFormat::Gif)
+        .unwrap();
+    }
     let caps = &lines(&zeroconverter(&["capabilities", "--json"], dir.path()))[0];
     let image = caps["families"]
         .as_array()
@@ -301,25 +321,40 @@ fn advertised_image_options_are_accepted() {
         .iter()
         .find(|f| f["family"] == "image")
         .unwrap();
+    let png_outputs: Vec<&str> = image["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["input"] == "png")
+        .unwrap()["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     let options = image["options"].as_array().expect("image options");
     assert!(!options.is_empty());
     for option in options {
         let key = option["key"].as_str().unwrap();
         let format = option["formats"][0].as_str().unwrap_or("webp");
+        let input = if png_outputs.contains(&format) {
+            "red.png"
+        } else {
+            "dot.gif"
+        };
         let mut values: Vec<Value> = option["values"].as_array().cloned().unwrap_or_default();
         if !option["default"].is_null() {
             values.push(option["default"].clone());
         }
         if values.is_empty() {
-            // A number without a list: any small positive value.
-            values.push(serde_json::json!(4));
+            values.push(option.get("min").cloned().unwrap_or(serde_json::json!(4)));
         }
         for value in values {
             let mut opts = serde_json::json!({ "resize_width": 4, "resize_height": 4 });
             opts[key] = value.clone();
             let job = serde_json::json!({
                 "schema": "zeroconverter.job/v0",
-                "inputs": ["red.png"],
+                "inputs": [input],
                 "format": format,
                 "options": opts,
             });

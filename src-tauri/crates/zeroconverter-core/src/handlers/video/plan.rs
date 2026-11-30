@@ -17,7 +17,7 @@ fn video_fits(c: Container, codec: &str) -> bool {
             codec,
             "h264" | "hevc" | "mpeg4" | "mpeg2video" | "prores" | "mjpeg" | "dnxhd" | "rawvideo"
         ),
-        Container::Mkv => true,
+        Container::Mkv => codec != "gif",
         Container::Webm => matches!(codec, "vp8" | "vp9" | "av1"),
     }
 }
@@ -214,9 +214,26 @@ pub fn plan_container(
             plan.video_encoder = Some(enc.to_string());
         }
         let (dw, dh) = v.display_size();
+        const H264_MIN_SIDE: u32 = 64;
         if let Some(to) = shrink {
             // -2: the width that keeps the aspect ratio, rounded to even.
             codec_args.extend(["-filter:v:0".into(), format!("scale=-2:{to}")]);
+        } else if plan.video_encoder.is_some()
+            && target != Container::Webm
+            && dw > 0
+            && dh > 0
+            && (dw < H264_MIN_SIDE || dh < H264_MIN_SIDE)
+        {
+            // Hardware and Media Foundation H.264 encoders reject frames below
+            // 64x64 (common in emoji/sprite GIFs); scale proportionally with
+            // nearest-neighbor to keep pixel edges sharp.
+            let factor = H264_MIN_SIDE.div_ceil(dw.min(dh).max(1));
+            let w = (dw * factor).div_ceil(2) * 2;
+            let h = (dh * factor).div_ceil(2) * 2;
+            codec_args.extend([
+                "-filter:v:0".into(),
+                format!("scale={w}:{h}:flags=neighbor"),
+            ]);
         } else if plan.video_encoder.is_some() && (dw % 2 == 1 || dh % 2 == 1) {
             codec_args.extend([
                 "-filter:v:0".into(),
@@ -801,5 +818,48 @@ mod tests {
         )
         .unwrap();
         assert!(plan_audio_wav(AudioTarget::Wav, &m, &AudioOptions::default()).is_none());
+    }
+
+    #[test]
+    fn gif_input_reencodes_and_rounds_odd_dimensions_for_every_container() {
+        let odd = parse(
+            r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"gif","width":301,"height":201,"avg_frame_rate":"15/1","pix_fmt":"bgra"}],"format":{"duration":"1.2"}}"#,
+        )
+        .unwrap();
+        for target in [Container::Mp4, Container::Mkv, Container::Mov] {
+            assert!(
+                needs_h264(target, &odd, None),
+                "{target:?} must re-encode GIF"
+            );
+            let plan = plan_container(target, &odd, Some("h264_mf"), 90, None);
+            assert_eq!(plan.video_encoder.as_deref(), Some("h264_mf"));
+            assert!(has(
+                &plan.args,
+                ["-filter:v:0", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
+            ));
+        }
+        let webm = plan_container(Container::Webm, &odd, None, 90, None);
+        assert_eq!(webm.video_encoder.as_deref(), Some(VP9));
+        assert!(has(
+            &webm.args,
+            ["-filter:v:0", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
+        ));
+
+        // Tiny sprite/emoji GIFs below 64px are scaled proportionally with
+        // nearest-neighbor on H.264 containers so hardware/MF encoders accept them.
+        let tiny = parse(
+            r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"gif","width":33,"height":25,"avg_frame_rate":"15/1","pix_fmt":"bgra"}],"format":{"duration":"1.2"}}"#,
+        )
+        .unwrap();
+        let tiny_mp4 = plan_container(Container::Mp4, &tiny, Some("h264_mf"), 90, None);
+        assert!(has(
+            &tiny_mp4.args,
+            ["-filter:v:0", "scale=100:76:flags=neighbor"]
+        ));
+        let tiny_webm = plan_container(Container::Webm, &tiny, None, 90, None);
+        assert!(has(
+            &tiny_webm.args,
+            ["-filter:v:0", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
+        ));
     }
 }

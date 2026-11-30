@@ -985,6 +985,168 @@
             }
           ],
           "needs_ffmpeg": false
+        },
+        {
+          "id": "mp4",
+          "canonical_extension": "mp4",
+          "aliases": [
+            "m4v"
+          ],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "mkv",
+          "canonical_extension": "mkv",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "mov",
+          "canonical_extension": "mov",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
+          "id": "webm",
+          "canonical_extension": "webm",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "quality",
+              "type": "integer",
+              "control": "slider",
+              "min": 1,
+              "max": 100,
+              "default": 90,
+              "scope": "format",
+              "quick": true,
+              "note": "used when the video is re-encoded; a container change that can copy the streams keeps them as they are"
+            },
+            {
+              "key": "max_height",
+              "type": "integer",
+              "control": "number",
+              "min": 144,
+              "max": 4320,
+              "presets": [
+                2160,
+                1440,
+                1080,
+                720,
+                480
+              ],
+              "default": null,
+              "unit": "p",
+              "scope": "format",
+              "quick": true,
+              "note": "scales a taller video down (re-encodes it); unset keeps the size"
+            }
+          ],
+          "needs_ffmpeg": true
         }
       ],
       "routes": [
@@ -1099,7 +1261,11 @@
             "qoi",
             "tga",
             "ico",
-            "pdf"
+            "pdf",
+            "mp4",
+            "mkv",
+            "mov",
+            "webm"
           ]
         },
         {

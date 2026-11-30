@@ -13,6 +13,7 @@
 // ==============================================================================
 use super::options::{compute_resize_target, ImageOptions};
 use crate::app_error::AppError;
+use crate::conversion::traits::ExecContext;
 use crate::conversion::types::{ConversionRequest, ConversionResult};
 use std::path::Path;
 
@@ -183,8 +184,28 @@ fn convert_to_pdf(
 }
 
 pub fn execute_image_conversion(request: &ConversionRequest) -> Result<ConversionResult, AppError> {
+    execute_image_conversion_with(request, &ExecContext::none())
+}
+
+pub fn execute_image_conversion_with(
+    request: &ConversionRequest,
+    ctx: &ExecContext,
+) -> Result<ConversionResult, AppError> {
     let input_path = Path::new(&request.input_path);
     let output_path = Path::new(&request.output_path);
+
+    if super::is_video_target(&request.output_format.0) {
+        let probed = super::probe::probe_image(input_path)?;
+        if probed.0 != "gif" {
+            return Err(AppError::Execute(format!(
+                "{} to {} conversion is not supported",
+                probed.0.to_uppercase(),
+                request.output_format.0.to_uppercase()
+            )));
+        }
+        super::validate::inspect_gif_animation(input_path)?;
+        return crate::handlers::video::execute::execute_video(request, ctx);
+    }
 
     let options: ImageOptions = serde_json::from_value(request.options.clone())
         .map_err(|e| AppError::Execute(format!("Invalid options: {}", e)))?;
@@ -1814,5 +1835,50 @@ mod tests {
         let output = dir.path().join("scan.png");
         convert_through_handler(&input, &output, "png");
         assert_bigtiff_pixels(&output);
+    }
+
+    #[test]
+    fn animated_gif_with_odd_dimensions_converts_to_mp4_webm_and_mkv() {
+        use crate::conversion::traits::ConverterHandler;
+        if crate::handlers::video::ffmpeg::locate().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let gif_path = dir.path().join("anim.gif");
+        {
+            use image::codecs::gif::{GifEncoder, Repeat};
+            use image::{Delay, Frame, RgbaImage};
+            let file = std::fs::File::create(&gif_path).unwrap();
+            let mut enc = GifEncoder::new(file);
+            enc.set_repeat(Repeat::Infinite).unwrap();
+            for step in 0..4u8 {
+                let img = RgbaImage::from_fn(33, 25, |x, y| {
+                    image::Rgba([
+                        (x as u8).wrapping_mul(7),
+                        (y as u8).wrapping_mul(9),
+                        step * 60,
+                        255,
+                    ])
+                });
+                let frame = Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(100, 1));
+                enc.encode_frame(frame).unwrap();
+            }
+        }
+
+        let handler = crate::handlers::image::ImageConverterHandler;
+        for (target, expected_magic) in [("mp4", "mp4"), ("webm", "webm"), ("mkv", "mkv")] {
+            let out = dir.path().join(format!("out.{target}"));
+            let req = crate::test_utils::make_request(
+                crate::conversion::types::AssetFamily::Image,
+                &gif_path,
+                &out,
+                target,
+                None,
+            );
+            handler.validate(&req).unwrap();
+            let res = handler.execute(&req).unwrap();
+            assert!(res.success, "{target}: {}", res.message);
+            assert_eq!(crate::sniff::sniff_file(&out), Some(expected_magic));
+        }
     }
 }

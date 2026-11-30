@@ -64,6 +64,9 @@ pub(super) fn estimate_permits(
 
     match &request.family {
         AssetFamily::Image => {
+            if needs_ffmpeg {
+                return budget_mib;
+            }
             let Ok(dims) = crate::image_limits::read_image_dimensions(input) else {
                 return budget_mib;
             };

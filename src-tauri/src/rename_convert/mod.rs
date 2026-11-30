@@ -349,7 +349,8 @@ impl RenameConvert {
                 final_path,
             } => {
                 if modifiers.max_size.is_some()
-                    && self.registry.resolve_family(&source) != AssetFamily::Image
+                    && (self.registry.resolve_family(&source) != AssetFamily::Image
+                        || self.registry.needs_ffmpeg(&AssetFamily::Image, &target))
                 {
                     let restored = restore(&event.new, &event.old, event.at, admitted_id, false);
                     let body = if restored {
@@ -601,7 +602,10 @@ impl RenameConvert {
             if crate::core::sniff::same_format(content, &plan.target)
                 || !self.can_route(content, &plan.target)
                 || (plan.modifiers.max_size.is_some()
-                    && self.registry.resolve_family(content) != AssetFamily::Image)
+                    && (self.registry.resolve_family(content) != AssetFamily::Image
+                        || self
+                            .registry
+                            .needs_ffmpeg(&AssetFamily::Image, &plan.target)))
             {
                 continue;
             }
@@ -643,10 +647,10 @@ impl RenameConvert {
     /// Converts the jobs where they lie, a few at a time.
     fn run_folder(&self, jobs: &[Job], keep: bool) -> FolderCounts {
         // FFmpeg already uses every core; pictures and audio go in parallel.
-        let workers = if jobs
-            .iter()
-            .any(|j| self.registry.resolve_family(&j.source) == AssetFamily::Video)
-        {
+        let workers = if jobs.iter().any(|j| {
+            let fam = self.registry.resolve_family(&j.source);
+            fam == AssetFamily::Video || self.registry.needs_ffmpeg(&fam, &j.target)
+        }) {
             1
         } else {
             std::thread::available_parallelism()

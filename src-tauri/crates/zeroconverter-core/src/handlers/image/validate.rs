@@ -5,7 +5,10 @@ use crate::app_error::AppError;
 use crate::conversion::types::{find_descriptor, ConversionRequest, InputFormat};
 use std::path::Path;
 
-pub(super) fn validate_static_gif(path: &Path) -> Result<(), AppError> {
+/// Checks the GIF header, canvas pixel budget and first frame, returning
+/// `Ok(true)` when a second frame is present (animated GIF) and `Ok(false)`
+/// for a single-frame static GIF.
+pub(super) fn inspect_gif_animation(path: &Path) -> Result<bool, AppError> {
     use image::AnimationDecoder;
     let file = std::fs::File::open(path)
         .map_err(|e| AppError::Validate(format!("Failed to open GIF: {}", e)))?;
@@ -29,15 +32,21 @@ pub(super) fn validate_static_gif(path: &Path) -> Result<(), AppError> {
         }
     }
 
-    // Second frame must NOT exist
     match frames.next() {
-        Some(Ok(_)) => Err(AppError::Validate(
-            "Animated GIF conversion is not supported yet. Please provide a static GIF."
-                .to_string(),
-        )),
+        Some(Ok(_)) => Ok(true),
         Some(Err(e)) => Err(AppError::Validate(format!("Malformed GIF frame: {}", e))),
-        None => Ok(()), // Exactly one frame, valid static GIF
+        None => Ok(false),
     }
+}
+
+pub(super) fn validate_static_gif(path: &Path) -> Result<(), AppError> {
+    if inspect_gif_animation(path)? {
+        return Err(AppError::Validate(
+            "Animated GIF conversion is not supported yet for still images. Convert to MP4, WebM, MKV or MOV to keep animation, or provide a static GIF."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 const MAX_ICO_DIMENSION: u32 = 256;
@@ -54,10 +63,6 @@ pub fn validate_image_conversion(
         )));
     }
 
-    if _input_format.0 == "gif" {
-        validate_static_gif(input_path)?;
-    }
-
     let output_format = &request.output_format.0;
     let output_id = match find_descriptor(super::formats::all_descriptors(), output_format) {
         Some(d) if d.can_write => d.id,
@@ -68,6 +73,14 @@ pub fn validate_image_conversion(
             )));
         }
     };
+
+    if _input_format.0 == "gif" {
+        if super::is_video_target(output_id) {
+            inspect_gif_animation(input_path)?;
+        } else {
+            validate_static_gif(input_path)?;
+        }
+    }
 
     // The same rule `capabilities` advertises (`super::route_allowed`).
     let input_id = find_descriptor(super::formats::all_descriptors(), &_input_format.0)
@@ -94,6 +107,28 @@ pub fn validate_image_conversion(
                 output_id.to_uppercase()
             )));
         }
+    }
+
+    if super::is_video_target(output_id) {
+        if let Some(q) = request.options.get("quality").filter(|q| !q.is_null()) {
+            if !q.as_u64().is_some_and(|q| (1..=100).contains(&q)) {
+                return Err(AppError::Validate(format!(
+                    "Quality must be between 1 and 100, got: {q}"
+                )));
+            }
+        }
+        if let Some(h) = request
+            .options
+            .get(crate::handlers::video::MAX_HEIGHT.key)
+            .filter(|h| !h.is_null())
+        {
+            if !h.as_u64().is_some_and(|h| (144..=4320).contains(&h)) {
+                return Err(AppError::Validate(format!(
+                    "Maximum height must be between 144 and 4320 pixels, got: {h}"
+                )));
+            }
+        }
+        return Ok(());
     }
 
     let options: ImageOptions = serde_json::from_value(request.options.clone())
@@ -933,6 +968,36 @@ mod tests {
         let input_format = InputFormat("gif".to_string());
         // Since my make_static_gif is 1x1, this should be allowed
         assert!(validate_image_conversion(&req, &input_format).is_ok());
+    }
+
+    #[test]
+    fn validate_accepts_animated_gif_to_video_containers_and_rejects_png_to_video() {
+        let anim = make_animated_gif();
+        let gif_in = InputFormat("gif".to_string());
+        for target in ["mp4", "m4v", "webm", "mkv", "mov"] {
+            let req = make_request(
+                anim.path().to_str().unwrap(),
+                &format!("/tmp/output.{target}"),
+                target,
+                90,
+                false,
+            );
+            assert!(
+                validate_image_conversion(&req, &gif_in).is_ok(),
+                "animated gif -> {target}"
+            );
+        }
+
+        let png = make_real_png();
+        let png_in = InputFormat("png".to_string());
+        let req_png = make_request(
+            png.path().to_str().unwrap(),
+            "/tmp/output.mp4",
+            "mp4",
+            90,
+            false,
+        );
+        assert!(validate_image_conversion(&req_png, &png_in).is_err());
     }
 
     #[test]

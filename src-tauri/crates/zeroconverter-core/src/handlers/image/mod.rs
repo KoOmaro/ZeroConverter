@@ -1,6 +1,6 @@
 use crate::app_error::AppError;
 use crate::conversion::options::OptionSpec;
-use crate::conversion::traits::ConverterHandler;
+use crate::conversion::traits::{ConverterHandler, ExecContext};
 use crate::conversion::types::{
     ConversionCapability, ConversionRequest, ConversionResult, FormatDescriptor, InputFormat,
     OutputFormat,
@@ -14,10 +14,10 @@ pub mod probe;
 pub mod svg;
 pub mod validate;
 
-/// The two image formats that are not format modules, because they are
-/// routes rather than codecs: SVG is rendered at a target size, and PDF is
-/// written straight from the input file. Every other format is one file in
-/// `formats/` (see `formats/mod.rs`).
+/// Image routes that are not raster format modules: SVG is rasterized at a
+/// target size, PDF is written as a single-page document, and video containers
+/// (`mp4`, `mkv`, `mov`, `webm`) accept animated or static GIF input through
+/// FFmpeg so `MP4 → GIF → MP4/WebM` round-trips cleanly.
 pub static SPECIAL_FORMATS: &[FormatDescriptor] = &[
     FormatDescriptor {
         id: "svg",
@@ -33,15 +33,55 @@ pub static SPECIAL_FORMATS: &[FormatDescriptor] = &[
         can_read: false,
         can_write: true,
     },
+    FormatDescriptor {
+        id: "mp4",
+        canonical_extension: "mp4",
+        aliases: &["m4v"],
+        can_read: false,
+        can_write: true,
+    },
+    FormatDescriptor {
+        id: "mkv",
+        canonical_extension: "mkv",
+        aliases: &[],
+        can_read: false,
+        can_write: true,
+    },
+    FormatDescriptor {
+        id: "mov",
+        canonical_extension: "mov",
+        aliases: &[],
+        can_read: false,
+        can_write: true,
+    },
+    FormatDescriptor {
+        id: "webm",
+        canonical_extension: "webm",
+        aliases: &[],
+        can_read: false,
+        can_write: true,
+    },
 ];
+
+/// True when `target` (id or alias) names a video container written via FFmpeg.
+pub(crate) fn is_video_target(target: &str) -> bool {
+    matches!(
+        target.to_ascii_lowercase().as_str(),
+        "mp4" | "m4v" | "mkv" | "mov" | "webm"
+    )
+}
 
 /// Whether a readable format may be converted to a writable one: the one
 /// rule behind both `capabilities` and `validate`, so the engine never
 /// advertises a route it then refuses. Takes canonical format ids.
+/// - Video containers (`mp4`, `mkv`, `mov`, `webm`): GIF input only.
 /// - SVG to PDF: the vector-to-PDF contract is not specified yet.
 /// - ICO to ICO: the decoder keeps only the largest frame, so a multi-size
 ///   icon would be flattened to one.
 pub(crate) fn route_allowed(input_id: &str, output_id: &str) -> bool {
+    if is_video_target(output_id) {
+        return input_id == "gif";
+    }
     !matches!((input_id, output_id), ("svg", "pdf") | ("ico", "ico"))
 }
 
@@ -86,8 +126,12 @@ impl ConverterHandler for ImageConverterHandler {
     }
 
     /// The format's own options (quality, DDS) first, then resize, which
-    /// every writable image takes, PDF included.
+    /// every writable image takes, PDF included. Video targets (from GIF)
+    /// expose the video family's container options instead.
     fn output_options(&self, target: &str) -> Vec<&'static OptionSpec> {
+        if is_video_target(target) {
+            return crate::handlers::video::VideoHandler.output_options(target);
+        }
         let own: &[&OptionSpec] = match formats::find(target) {
             Some(module) if module.descriptor.can_write => module.options,
             Some(_) => return Vec::new(),
@@ -95,6 +139,10 @@ impl ConverterHandler for ImageConverterHandler {
             None => return Vec::new(),
         };
         own.iter().chain(options::RESIZE.iter()).copied().collect()
+    }
+
+    fn needs_ffmpeg(&self, target: &str) -> bool {
+        is_video_target(target)
     }
 
     fn validate(&self, request: &ConversionRequest) -> Result<(), AppError> {
@@ -106,6 +154,14 @@ impl ConverterHandler for ImageConverterHandler {
     fn execute(&self, request: &ConversionRequest) -> Result<ConversionResult, AppError> {
         execute::execute_image_conversion(request)
     }
+
+    fn execute_with(
+        &self,
+        request: &ConversionRequest,
+        ctx: &ExecContext,
+    ) -> Result<ConversionResult, AppError> {
+        execute::execute_image_conversion_with(request, ctx)
+    }
 }
 
 #[cfg(test)]
@@ -116,25 +172,37 @@ mod tests {
     #[test]
     fn every_writable_image_declares_options_that_validation_agrees_with() {
         let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("in.png");
+        let png_input = dir.path().join("in.png");
         image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
-            .save(&input)
+            .save(&png_input)
             .unwrap();
+        let gif_input = sample_input(dir.path(), "gif");
         let handler = ImageConverterHandler;
         for target in handler.format_descriptors().iter().filter(|d| d.can_write) {
             let specs = handler.output_options(target.id);
-            assert!(
-                specs.iter().any(|s| s.key == "resize_mode"),
-                "{} takes resize",
-                target.id
-            );
+            let input = if is_video_target(target.id) {
+                assert_eq!(
+                    specs.iter().map(|s| s.key).collect::<Vec<_>>(),
+                    ["quality", "max_height"],
+                    "{} takes video container options",
+                    target.id
+                );
+                &gif_input
+            } else {
+                assert!(
+                    specs.iter().any(|s| s.key == "resize_mode"),
+                    "{} takes resize",
+                    target.id
+                );
+                &png_input
+            };
             crate::conversion::options::spec_tests::specs_agree_with_validation(
                 target.id,
                 &specs,
                 &|options| {
                     handler.validate(&crate::test_utils::make_request(
                         crate::conversion::types::AssetFamily::Image,
-                        &input,
+                        input,
                         &dir.path().join("out.bin"),
                         target.id,
                         Some(options),
