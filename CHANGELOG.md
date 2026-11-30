@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.4
+
+### Added
+
+- Built-in AVIF input support (#16): AVIF images (8-, 10- and 12-bit YUV, RGB/GBR, YCgCo and monochrome, with auxiliary or premultiplied alpha) convert to PNG, WebP, JPG and every other image target offline without FFmpeg, and show previews in the queue and inspector.
+- Built-in Ogg Vorbis audio output and video-to-OGG audio extraction: audio files convert both ways with `.ogg` (quality VBR by default, or a chosen bitrate, sample rate and mono), and renaming or converting a video to `.ogg` extracts its audio track.
+- Animated GIF to MP4, WebM, MKV and MOV conversion through FFmpeg, completing the `Video ↔ GIF` round trip. Small sprite or emoji GIFs below 64×64 are scaled proportionally with nearest-neighbor on H.264 containers so hardware and Media Foundation encoders accept them.
+- **Move original to Recycle Bin** option in the conversion panel: sends each source file to the Recycle Bin once its converted output is verified on disk and no other active job shares that source.
+
+### Fixed
+
+- Leaving a conditional number field blank (such as target width or height when Resize is enabled) now disables Convert beforehand, highlights the field and shows the required range in your language instead of failing job validation after clicking Convert.
+- Clarified the **Overwrite existing outputs** label across all 12 languages so it is clear that it replaces existing target outputs rather than source files.
+
+### Command line
+
+- `capabilities`: `avif` is now readable in `image`, `ogg` is writable in `audio` and `video`, `gif` routes to `mp4`, `mkv`, `mov` and `webm`, and `effects.child_processes[*].also_for` includes those `image` video targets alongside `audio` (`aac`, `m4a`).
+
 ## 0.1.3
 
 ### Fixed
