@@ -212,6 +212,14 @@ pub static OPUS_BITRATE: OptionSpec = OptionSpec {
     note: Some("Opus is written at most at 256 kbps; the result names the rate"),
     ..bitrate(&[64, 96, 128, 192], OptionValue::Unset)
 };
+/// Ogg Vorbis: unset uses perceptual quality VBR (~160 kbps stereo); an
+/// explicit bitrate targets VBR.
+pub static VORBIS_BITRATE: OptionSpec = OptionSpec {
+    note: Some(
+        "unset uses perceptual quality VBR (~160 kbps stereo); an explicit bitrate targets VBR",
+    ),
+    ..bitrate(&[96, 128, 192, 256, 320], OptionValue::Unset)
+};
 /// M4A and AAC, written by FFmpeg. Unset: AAC audio is copied as it is,
 /// anything else is encoded at 192 kbps (`video::plan::plan_audio_direct`).
 pub static AAC_BITRATE: OptionSpec = bitrate(&[128, 192, 256, 320], OptionValue::Unset);

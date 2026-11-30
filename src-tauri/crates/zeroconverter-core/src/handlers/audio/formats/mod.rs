@@ -88,7 +88,7 @@ mod tests {
         assert!(find("AIFF").is_some());
         assert!(find("M4A").is_some());
         assert!(find("opus").and_then(|m| m.encoder).is_some());
-        assert!(find("ogg").and_then(|m| m.encoder).is_none());
+        assert!(find("ogg").and_then(|m| m.encoder).is_some());
         assert!(!find("ogg").unwrap().via_ffmpeg());
         assert!(find("m4a").unwrap().via_ffmpeg());
         assert!(find("aac").unwrap().via_ffmpeg());

@@ -1454,8 +1454,57 @@
           "canonical_extension": "ogg",
           "aliases": [],
           "can_read": true,
-          "can_write": false,
-          "options": [],
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                96,
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true,
+              "note": "unset uses perceptual quality VBR (~160 kbps stereo); an explicit bitrate targets VBR"
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
           "needs_ffmpeg": false
         },
         {
@@ -1679,6 +1728,7 @@
           "outputs": [
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "aac",
@@ -1690,6 +1740,7 @@
           "outputs": [
             "wav",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "aac",
@@ -1701,6 +1752,7 @@
           "outputs": [
             "wav",
             "mp3",
+            "ogg",
             "aiff",
             "opus",
             "aac",
@@ -1725,6 +1777,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "opus",
             "aac",
             "m4a"
@@ -1736,6 +1789,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "aac",
             "m4a"
@@ -1747,6 +1801,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "m4a"
@@ -1758,6 +1813,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "aac"
@@ -2084,6 +2140,64 @@
           "needs_ffmpeg": true
         },
         {
+          "id": "ogg",
+          "canonical_extension": "ogg",
+          "aliases": [],
+          "can_read": false,
+          "can_write": true,
+          "options": [
+            {
+              "key": "bitrate_kbps",
+              "type": "integer",
+              "control": "number",
+              "min": 32,
+              "max": 512,
+              "presets": [
+                96,
+                128,
+                192,
+                256,
+                320
+              ],
+              "default": null,
+              "unit": "kbps",
+              "scope": "format",
+              "quick": true,
+              "note": "unset uses perceptual quality VBR (~160 kbps stereo); an explicit bitrate targets VBR"
+            },
+            {
+              "key": "sample_rate",
+              "type": "integer",
+              "control": "number",
+              "min": 8000,
+              "max": 192000,
+              "presets": [
+                44100,
+                48000
+              ],
+              "default": null,
+              "unit": "hz",
+              "scope": "family",
+              "quick": false,
+              "note": "unset keeps the source's sample rate"
+            },
+            {
+              "key": "channels",
+              "type": "integer",
+              "control": "choice",
+              "values": [
+                null,
+                1
+              ],
+              "default": null,
+              "scope": "family",
+              "quick": false,
+              "note": "1 makes the output mono; otherwise the source's channels are kept"
+            }
+          ],
+          "needs_ffmpeg": true
+        },
+        {
           "id": "aiff",
           "canonical_extension": "aiff",
           "aliases": [],
@@ -2305,6 +2419,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "m4a",
@@ -2321,6 +2436,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "m4a",
@@ -2337,6 +2453,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "m4a",
@@ -2353,6 +2470,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "m4a",
@@ -2370,6 +2488,7 @@
             "wav",
             "mp3",
             "flac",
+            "ogg",
             "aiff",
             "opus",
             "m4a",

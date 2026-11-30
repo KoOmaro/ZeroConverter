@@ -11,17 +11,17 @@ const ro = (id: string, ext = id) => ({ ...rw(id, ext), can_write: false });
 const wo = (id: string, ext = id) => ({ ...rw(id, ext), can_read: false });
 
 const imageDescriptors = [
-  rw("png"), rw("jpg"), rw("webp"), rw("bmp"), rw("tiff"), rw("ico"), rw("qoi"), rw("tga"),
-  rw("dds"), rw("ktx2"), ro("exr"), ro("hdr"), ro("svg"), ro("gif"), ro("psd"), ro("jxl"),
-  wo("pdf"), wo("avif"),
+  rw("png"), rw("jpg"), rw("webp"), rw("bmp"), rw("tiff"), rw("ico"), rw("qoi"), rw("tga"), rw("avif"),
+  rw("dds"), rw("ktx2"), rw("exr"), rw("hdr"), ro("svg"), ro("gif"), ro("psd"), ro("jxl"),
+  wo("pdf"),
 ];
 // The engine marks the targets it writes through FFmpeg (`needs_ffmpeg`).
 const viaFfmpeg = (id: string) => ({ ...rw(id), needs_ffmpeg: true });
-const audioDescriptors = [rw("wav"), rw("mp3"), rw("flac"), rw("aiff"), rw("opus"), ro("ogg"), viaFfmpeg("aac"), viaFfmpeg("m4a")];
+const audioDescriptors = [rw("wav"), rw("mp3"), rw("flac"), rw("ogg"), rw("aiff"), rw("opus"), viaFfmpeg("aac"), viaFfmpeg("m4a")];
 
 const videoDescriptors = [
   rw("mp4"), rw("mkv"), rw("mov"), rw("webm"), ro("avi"),
-  wo("gif"), wo("wav"), wo("mp3"), wo("flac"), wo("aiff"), wo("opus"), wo("m4a"), wo("aac"),
+  wo("gif"), wo("wav"), wo("mp3"), wo("flac"), wo("ogg"), wo("aiff"), wo("opus"), wo("m4a"), wo("aac"),
 ];
 
 // What the engine declares per target (see `conversion::options`); the real

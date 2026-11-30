@@ -340,6 +340,7 @@ fn audio_id(a: AudioTarget) -> &'static str {
         AudioTarget::Wav => "wav",
         AudioTarget::Mp3 => "mp3",
         AudioTarget::Flac => "flac",
+        AudioTarget::Ogg => "ogg",
         AudioTarget::Aiff => "aiff",
         AudioTarget::Opus => "opus",
         AudioTarget::M4a => "m4a",

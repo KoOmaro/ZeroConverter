@@ -28,7 +28,11 @@ const licenseFile = /^(licen[cs]e|copying|notice|unlicense|copyright)([-._].*)?$
 // A version bump of a listed crate fails the run so that a person re-checks
 // what the new version bundles.
 export const extraNotices = {
+  "aotuv_lancer_vorbis_sys": {
+    "0.1.6": ["ogg_vendor/COPYING", "vorbis_vendor/COPYING", "vorbis_vendor/debian/copyright"],
+  },
   "libwebp-sys": { "0.14.4": ["vendor/COPYING", "vendor/PATENTS"] },
+  "ogg_next_sys": { "0.1.5": ["ogg_vendor/COPYING"] },
 };
 
 // Packages that legitimately publish no license file, by name@version (as
@@ -47,7 +51,7 @@ export const reviewedNoText = Object.fromEntries(
     "symphonia-codec-alac@0.5.5", "symphonia-codec-pcm@0.5.5", "symphonia-codec-vorbis@0.5.5",
     "symphonia-core@0.5.5", "symphonia-format-isomp4@0.5.5", "symphonia-format-mkv@0.5.5",
     "symphonia-format-ogg@0.5.5", "symphonia-format-riff@0.5.5", "symphonia-metadata@0.5.5",
-    "symphonia-utils-xiph@0.5.5", "tauri-plugin@2.7.2", "webview2-com@0.39.1",
+    "symphonia-utils-xiph@0.5.5", "tauri-plugin@2.7.2", "vorbis_rs@0.5.6", "webview2-com@0.39.1",
     "webview2-com-macros@0.8.1", "webview2-com-sys@0.39.1", "zune-inflate@0.2.54",
   ].map((n) => [n, NO_FILE]),
 );

@@ -608,7 +608,7 @@ mod tests {
         assert!(needs("audio", "aac"));
         assert!(!needs("audio", "flac"));
         assert!(!needs("audio", "wav"));
-        assert!(!needs("audio", "ogg"), "read only");
+        assert!(!needs("audio", "ogg"));
         assert!(!needs("image", "png"));
         assert!(needs("video", "mp4"));
         assert!(needs("video", "gif"));
@@ -746,17 +746,14 @@ mod tests {
         assert!(
             ogg_route.outputs.contains(&"wav".to_string())
                 && ogg_route.outputs.contains(&"mp3".to_string())
-                && ogg_route.outputs.contains(&"flac".to_string()),
-            "OGG audio route should include wav, mp3, flac"
+                && ogg_route.outputs.contains(&"flac".to_string())
+                && !ogg_route.outputs.contains(&"ogg".to_string()),
+            "OGG audio route should include wav, mp3, flac and exclude ogg -> ogg"
         );
-
-        // Ensure OGG doesn't appear as an output
-        for route in &audio_family.routes {
-            assert!(
-                !route.outputs.contains(&"ogg".to_string()),
-                "OGG must not appear as an output format"
-            );
-        }
+        assert!(
+            wav_route.outputs.contains(&"ogg".to_string()),
+            "Other audio inputs should offer OGG output"
+        );
 
         // Ensure aliases aren't turning into root output routes
         assert!(

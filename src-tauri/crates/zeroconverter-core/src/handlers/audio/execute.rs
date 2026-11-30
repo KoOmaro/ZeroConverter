@@ -559,16 +559,22 @@ mod tests {
     fn execute_audio_fails_on_unsupported_format() {
         let input = create_test_wav(2, 44100, 100);
         let output_dir = tempfile::tempdir().unwrap();
-        let output_path = output_dir.path().join("result.ogg");
+        let output_path = output_dir.path().join("result.unknown");
 
-        let req = make_request(AssetFamily::Audio, input.path(), &output_path, "ogg", None);
+        let req = make_request(
+            AssetFamily::Audio,
+            input.path(),
+            &output_path,
+            "unknown",
+            None,
+        );
 
         let result = execute_audio(&req);
         assert!(result.is_err());
         assert!(result
             .unwrap_err()
             .to_string()
-            .contains("Unsupported output format"));
+            .contains("Unsupported audio output format"));
     }
 
     #[test]

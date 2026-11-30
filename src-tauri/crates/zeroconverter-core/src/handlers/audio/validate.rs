@@ -160,27 +160,13 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_wav_to_ogg_unsupported() {
-        let input = create_malformed_file(MalformedMode::Garbage, "wav");
-        let output = Path::new("output.ogg");
-        let req = make_request(AssetFamily::Audio, input.path(), output, "ogg", None);
-        assert!(validate_audio(&req).is_err());
-    }
-
-    #[test]
-    fn validate_rejects_mp3_to_ogg_unsupported() {
-        let input = create_malformed_file(MalformedMode::Garbage, "mp3");
-        let output = Path::new("output.ogg");
-        let req = make_request(AssetFamily::Audio, input.path(), output, "ogg", None);
-        assert!(validate_audio(&req).is_err());
-    }
-
-    #[test]
-    fn validate_rejects_flac_to_ogg_unsupported() {
-        let input = create_malformed_file(MalformedMode::Garbage, "flac");
-        let output = Path::new("output.ogg");
-        let req = make_request(AssetFamily::Audio, input.path(), output, "ogg", None);
-        assert!(validate_audio(&req).is_err());
+    fn validate_accepts_wav_mp3_and_flac_to_ogg() {
+        for source in ["wav", "mp3", "flac"] {
+            let input = create_malformed_file(MalformedMode::Garbage, source);
+            let output = Path::new("output.ogg");
+            let req = make_request(AssetFamily::Audio, input.path(), output, "ogg", None);
+            assert!(validate_audio(&req).is_ok(), "{source} -> ogg");
+        }
     }
 
     #[test]
@@ -268,7 +254,8 @@ mod tests {
     fn every_writable_descriptor_in_at_least_one_route_output() {
         use crate::handlers::audio::all_descriptors;
 
-        let allowed_outputs: Vec<&str> = vec!["mp3", "wav", "flac", "aiff", "opus", "m4a", "aac"]; // outputs from route pairs
+        let allowed_outputs: Vec<&str> =
+            vec!["mp3", "wav", "flac", "ogg", "aiff", "opus", "m4a", "aac"]; // outputs from route pairs
         for desc in all_descriptors().iter().filter(|d| d.can_write) {
             assert!(
                 allowed_outputs.contains(&desc.id),
@@ -307,7 +294,7 @@ mod tests {
     #[test]
     fn only_registered_writable_targets_are_allowed() {
         let input = create_malformed_file(MalformedMode::Garbage, "aiff");
-        for target in ["ogg", "unknown", "aiff"] {
+        for target in ["unknown", "aiff"] {
             let request = make_request(
                 AssetFamily::Audio,
                 input.path(),

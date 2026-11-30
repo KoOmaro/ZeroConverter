@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(keys("flac"), ["sample_rate", "channels"]);
         // Opus runs at 48 kHz whatever is asked, so it offers no sample rate.
         assert_eq!(keys("opus"), ["bitrate_kbps", "channels"]);
-        assert!(keys("ogg").is_empty());
+        assert_eq!(keys("ogg"), ["bitrate_kbps", "sample_rate", "channels"]);
         // FFmpeg writes M4A and AAC; it takes the same settings.
         assert_eq!(keys("m4a"), ["bitrate_kbps", "sample_rate", "channels"]);
     }

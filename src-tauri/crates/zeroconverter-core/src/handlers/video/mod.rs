@@ -239,7 +239,7 @@ mod tests {
         let mp4 = caps.iter().find(|c| c.input.0 == "mp4").unwrap();
         let outs: Vec<&str> = mp4.outputs.iter().map(|o| o.0.as_str()).collect();
         let mut expected = vec![
-            "mkv", "mov", "webm", "gif", "wav", "mp3", "flac", "aiff", "opus", "m4a", "aac",
+            "mkv", "mov", "webm", "gif", "wav", "mp3", "flac", "ogg", "aiff", "opus", "m4a", "aac",
         ];
         if !cfg!(feature = "mp3") {
             expected.retain(|f| *f != "mp3");
