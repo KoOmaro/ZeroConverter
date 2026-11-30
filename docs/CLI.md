@@ -58,7 +58,7 @@ Unknown top-level fields are an error, so a typo there does not silently do noth
 
 ## Output
 
-`version` reports the tool version, the git hash it was built from (`build`, or `"unknown"`), the interface version and the schema names. `capabilities` lists, per family, the formats, the routes and the option keys (with `formats` when only some outputs use a key, and `min`/`max`, `values` and `default` when they agree across them; each writable format's `options` has the full list it honours, in the order the app shows them), plus the job schemas the tool accepts and its `effects` (network, files, child processes, environment), the same facts as the sections below. Each format says whether writing it starts FFmpeg (`needs_ffmpeg`). `effects.child_processes` lists `ffmpeg` and `ffprobe` for the `video` family and, in `also_for`, the other outputs that start them (`{"family":"audio","output_formats":["aac","m4a"]}`).
+`version` reports the tool version, the git hash it was built from (`build`, or `"unknown"`), the interface version and the schema names. `capabilities` lists, per family, the formats, the routes and the option keys (with `formats` when only some outputs use a key, and `min`/`max`, `values` and `default` when they agree across them; each writable format's `options` has the full list it honours, in the order the app shows them), plus the job schemas the tool accepts and its `effects` (network, files, child processes, environment), the same facts as the sections below. Each format says whether writing it starts FFmpeg (`needs_ffmpeg`). `effects.child_processes` lists `ffmpeg` and `ffprobe` for the `video` family and, in `also_for`, the other outputs that start them (`{"family":"image","output_formats":["mkv","mov","mp4","webm"]}` and `{"family":"audio","output_formats":["aac","m4a"]}`).
 
 `run` writes JSON lines. The set of events is fixed for v0:
 
@@ -83,7 +83,7 @@ For a job that was read, the last line is always `result`, and every input gets 
 
 `output.rel_path` is the output relative to `output_dir` (or to the input's folder when there is none), with `/` separators. Items that did not succeed carry `retryable`: `true` when running the same item again can work (`cancelled`), `false` when it cannot without changing the job (`consent_required`, `invalid_request`, `unsupported_input`, `no_route`), and `"unknown"` when it depends on the file or the machine (`io`, `conversion_failed`, `internal`).
 
-For images and audio, except audio written as M4A or AAC, the same input, options and tool version give the same output bytes, so the `sha256` can be compared between runs. Video and M4A/AAC go through FFmpeg and are not guaranteed to be byte-identical. A video item whose output comes out clearly shorter than its source fails with `conversion_failed` ("The source looks damaged or cut short…"). The hash is of the file ZeroConverter wrote, nothing more. Inputs are not hashed.
+For images and audio, except GIF written to video containers and audio written as M4A or AAC, the same input, options and tool version give the same output bytes, so the `sha256` can be compared between runs. Video, GIF-to-video and M4A/AAC go through FFmpeg and are not guaranteed to be byte-identical. A video item whose output comes out clearly shorter than its source fails with `conversion_failed` ("The source looks damaged or cut short…"). The hash is of the file ZeroConverter wrote, nothing more. Inputs are not hashed.
 
 ## Dry run
 

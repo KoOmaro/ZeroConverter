@@ -45,6 +45,8 @@ The four notification sounds (`src-tauri/assets/notification-*.wav`) were genera
 | `tauri`, Tauri plugins | Desktop framework | MIT OR Apache-2.0 |
 | `mp3lame-encoder`, `mp3lame-sys` | MP3 encoding | LGPL-3.0 |
 | `libwebp-sys` (libwebp, built from its bundled source) | Lossy WebP encoding | MIT (crate); libwebp BSD-3-Clause with Google's patent grant. Both texts (`vendor/COPYING` and `vendor/PATENTS`) are in `licenses/THIRD_PARTY_LICENSES.txt` |
+| `avif-parse`, `rav1d`, `yuv` | AVIF container parsing and pure-Rust AV1 decoding | MPL-2.0 (`avif-parse`), BSD-2-Clause (`rav1d`), BSD-3-Clause OR Apache-2.0 (`yuv`) |
+| `vorbis_rs` (`aotuv_lancer_vorbis_sys`, `ogg_next_sys`, built from bundled C source) | Ogg Vorbis encoding | BSD-3-Clause (`vorbis_rs`, libvorbis + aoTuV/Lancer, libogg; bundled `COPYING` texts are included in `licenses/THIRD_PARTY_LICENSES.txt`) |
 
 This table lists the main dependencies, not every transitive one; `cargo license` in `src-tauri/` prints the full list for the locked versions. Preserve MPL notices and required source offers for any covered modified files. The complete [MPL-2.0 license text](licenses/MPL-2.0.txt) is included for reference; verify shipment of every license text applicable to the final bundle.
 

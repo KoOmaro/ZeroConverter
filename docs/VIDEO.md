@@ -20,13 +20,13 @@ Not legal advice; see the license section before shipping.
 
 Every source can go to every writable target except itself (`avi` is read-only). What actually happens:
 
-| Source → target | MP4 | MKV | MOV | WebM | GIF | audio (WAV, MP3, FLAC, AIFF, Opus, M4A, AAC) |
+| Source → target | MP4 | MKV | MOV | WebM | GIF | audio (WAV, MP3, FLAC, OGG, AIFF, Opus, M4A, AAC) |
 |---|---|---|---|---|---|---|
 | **H.264/HEVC + AAC** (MP4, MKV, MOV) | n/a or copy | **copy** | **copy** | re-encode: VP9 + Opus | 2-pass palette | MP4/MOV with decodable AAC/MP3: pure-Rust decode (no FFmpeg); otherwise FFmpeg decodes to WAV then the existing encoders run; M4A/AAC copy an AAC track |
 | **VP9/AV1 + Opus/Vorbis** (WebM) | **copy** | **copy** | video → H.264, audio → AAC | n/a | 2-pass palette | as above |
 | **MPEG-4 + MP3** (AVI) | **copy** | **copy** | **copy** | re-encode | 2-pass palette | as above |
 
-Codecs each container takes as a copy (anything else is re-encoded, per stream, not the whole file): MP4 video H.264, HEVC, AV1, MPEG-4, MPEG-2, VP9, audio AAC, MP3, AC-3, E-AC-3, ALAC, Opus. MOV video H.264, HEVC, MPEG-4, MPEG-2, ProRes, MJPEG, DNxHD, audio AAC, MP3, AC-3, E-AC-3, ALAC, PCM. MKV takes everything. WebM video VP8, VP9, AV1, audio Opus, Vorbis.
+Codecs each container takes as a copy (anything else is re-encoded, per stream, not the whole file): MP4 video H.264, HEVC, AV1, MPEG-4, MPEG-2, VP9, audio AAC, MP3, AC-3, E-AC-3, ALAC, Opus. MOV video H.264, HEVC, MPEG-4, MPEG-2, ProRes, MJPEG, DNxHD, audio AAC, MP3, AC-3, E-AC-3, ALAC, PCM. MKV takes everything except raw GIF (which is re-encoded to H.264). WebM video VP8, VP9, AV1, audio Opus, Vorbis. Animated GIF inputs from the image family also route through this pipeline when targeting MP4, MKV, MOV or WebM; frames smaller than 64×64 are scaled proportionally with nearest-neighbor on H.264 targets so hardware and Media Foundation encoders accept them.
 
 ### Measured on the dev machine
 

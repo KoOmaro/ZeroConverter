@@ -41,7 +41,12 @@ if (!fs.existsSync(inventory)) {
 // Readback: libwebp keeps its notice below the crate root, so check that its
 // BSD text and patent grant really reached the file both bundles carry.
 const inventoryText = fs.readFileSync(inventory, "utf8");
-for (const needle of ["Redistribution and use in source and binary forms", "Copyright (c) 2010, Google Inc.", "Additional IP Rights Grant (Patents)"]) {
+for (const needle of [
+  "Redistribution and use in source and binary forms",
+  "Copyright (c) 2010, Google Inc.",
+  "Additional IP Rights Grant (Patents)",
+  "Copyright (c) 2002-2020 Xiph.org Foundation",
+]) {
   if (!inventoryText.includes(needle)) {
     console.error(`licenses/THIRD_PARTY_LICENSES.txt lacks the libwebp notice (missing: "${needle}").`);
     process.exit(1);
