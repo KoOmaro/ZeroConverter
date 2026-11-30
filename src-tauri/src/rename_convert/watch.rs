@@ -588,7 +588,8 @@ mod platform {
                                 "rename {} -> {full}",
                                 old.display()
                             ));
-                            if quick_filter(&rel) && admit(&full) {
+                            let watched_dir = crate::watch_folders::is_watched_path(&old);
+                            if watched_dir || (quick_filter(&rel) && admit(&full)) {
                                 let _ = tx.send(Rename {
                                     old,
                                     new: PathBuf::from(full),

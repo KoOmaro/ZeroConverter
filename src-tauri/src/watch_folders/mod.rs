@@ -31,13 +31,46 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const MAX_QUEUED_WATCH_JOBS: usize = 2_000;
 const WORKER_IDLE: Duration = Duration::from_secs(30);
 const BATCH_QUIET_GAP: Duration = Duration::from_millis(800);
+
+static HAS_WATCHED_PATHS: AtomicBool = AtomicBool::new(false);
+static WATCHED_PATH_KEYS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
+
+fn norm_path_key(raw: &str) -> String {
+    raw.trim_end_matches(['\\', '/'])
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+fn sync_watched_path_index(rules: &[WatchFolderRule]) {
+    let keys: Vec<String> = rules.iter().map(|r| norm_path_key(&r.path)).collect();
+    HAS_WATCHED_PATHS.store(!keys.is_empty(), Ordering::Relaxed);
+    let cell = WATCHED_PATH_KEYS.get_or_init(|| RwLock::new(Vec::new()));
+    *cell.write().unwrap_or_else(|e| e.into_inner()) = keys;
+}
+
+/// Fast lock-free-when-empty check used by the drive rename watcher so plain
+/// Explorer renames (`A` → `B`) or deletions (`A` → `$Recycle.Bin`) of an
+/// already-watched folder reach `on_directory_renamed`.
+pub fn is_watched_path(path: &Path) -> bool {
+    if !HAS_WATCHED_PATHS.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(cell) = WATCHED_PATH_KEYS.get() else {
+        return false;
+    };
+    let candidate = norm_path_key(&path.to_string_lossy());
+    cell.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|k| k == &candidate)
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WatchFolderRuleStatus {
@@ -60,6 +93,7 @@ pub struct WatchFoldersStatus {
 struct LiveRule {
     generation: u64,
     watching_thread_gen: Option<u64>,
+    cancel: Option<Arc<settle::WatcherCancel>>,
     watching: bool,
     missing_paused: bool,
     active_jobs: usize,
@@ -152,6 +186,7 @@ impl WatchFolders {
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             *rules = settings.watch_folders;
+            sync_watched_path_index(&rules);
             let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
             self.store
                 .lock()
@@ -282,11 +317,15 @@ impl WatchFolders {
                     rules.push(rule.clone());
                 }
             }
+            sync_watched_path_index(&rules);
             // Clear any missing_paused flag when the user explicitly saves/updates.
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let entry = live.entry(rule.id.clone()).or_default();
             entry.missing_paused = false;
             entry.generation = entry.generation.wrapping_add(1);
+            if let Some(prev_cancel) = entry.cancel.take() {
+                prev_cancel.cancel();
+            }
         }
 
         if is_new && !convert_existing {
@@ -314,12 +353,20 @@ impl WatchFolders {
         let removed_path = {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let pos = rules.iter().position(|r| r.id == id);
-            pos.map(|idx| PathBuf::from(rules.remove(idx).path))
+            let out = pos.map(|idx| PathBuf::from(rules.remove(idx).path));
+            sync_watched_path_index(&rules);
+            out
         };
-        self.live
+        if let Some(prev) = self
+            .live
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(id);
+            .remove(id)
+        {
+            if let Some(cancel) = prev.cancel {
+                cancel.cancel();
+            }
+        }
         if let Some(tx) = self.raw_tx.get() {
             let _ = tx.send(RawWatchMsg::DropRule {
                 rule_id: id.to_string(),
@@ -389,6 +436,10 @@ impl WatchFolders {
                     changed = true;
                     let entry = live.entry(rule.id.clone()).or_default();
                     entry.generation = entry.generation.wrapping_add(1);
+                    entry.watching_thread_gen = None;
+                    if let Some(prev_cancel) = entry.cancel.take() {
+                        prev_cancel.cancel();
+                    }
                     if moved_to_trash {
                         rule.enabled = false;
                         entry.missing_paused = true;
@@ -399,6 +450,9 @@ impl WatchFolders {
                         rule.dir_id = file_index_id(new);
                     }
                 }
+            }
+            if changed {
+                sync_watched_path_index(&rules);
             }
         }
         if !changed {
@@ -453,7 +507,15 @@ impl WatchFolders {
 
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
-        live.retain(|id, _| valid_ids.contains(id));
+        live.retain(|id, st| {
+            let keep = valid_ids.contains(id);
+            if !keep {
+                if let Some(cancel) = st.cancel.take() {
+                    cancel.cancel();
+                }
+            }
+            keep
+        });
 
         for rule in &rules {
             let folder = PathBuf::from(&rule.path);
@@ -469,11 +531,17 @@ impl WatchFolders {
                 st.watching = false;
                 st.watching_thread_gen = None;
                 st.generation = st.generation.wrapping_add(1);
+                if let Some(cancel) = st.cancel.take() {
+                    cancel.cancel();
+                }
                 continue;
             }
 
             if st.watching_thread_gen == Some(st.generation) {
                 continue;
+            }
+            if let Some(prev_cancel) = st.cancel.take() {
+                prev_cancel.cancel();
             }
 
             if let Some(tx) = self.raw_tx.get().cloned() {
@@ -483,7 +551,7 @@ impl WatchFolders {
                 let rid = rule.id.clone();
                 let rid_check = rule.id.clone();
                 let dir_id = rule.dir_id;
-                settle::spawn_folder_watcher(rid, folder, dir_id, tx, move || {
+                let cancel = settle::spawn_folder_watcher(rid, folder, dir_id, tx, move || {
                     if this.quitting.load(Ordering::Relaxed)
                         || !this.enabled.load(Ordering::Relaxed)
                     {
@@ -503,6 +571,7 @@ impl WatchFolders {
                     }
                     keep
                 });
+                st.cancel = Some(cancel);
             }
         }
     }
@@ -891,6 +960,16 @@ impl WatchFolders {
 
     pub fn shut_down(&self, _max: Duration) {
         self.quitting.store(true, Ordering::SeqCst);
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        for st in live.values_mut() {
+            st.watching = false;
+            st.watching_thread_gen = None;
+            st.generation = st.generation.wrapping_add(1);
+            if let Some(cancel) = st.cancel.take() {
+                cancel.cancel();
+            }
+        }
+        drop(live);
         let _ = self.queue.drain();
     }
 

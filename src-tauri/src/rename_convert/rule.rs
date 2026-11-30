@@ -10,16 +10,20 @@ use std::path::{Path, PathBuf};
 pub const OPTIONS_SUFFIX: char = '+';
 /// Keep the original next to the converted file: `photo.webp&`.
 pub const KEEP_SUFFIX: char = '&';
+/// Trailing character on a folder rename that sets up continuous auto-convert:
+/// `Inbox.webp!`, `New folder` → `Photos.png!`.
+pub const WATCH_SUFFIX: char = '!';
 /// Shrink so the longest side is at most N pixels: `photo.webp@1080`.
 pub const SIZE_MARK: char = '@';
 const SIZE_RANGE: std::ops::RangeInclusive<u32> = 16..=16_384;
 
 /// What the user added after the extension. Any order, each at most once:
-/// `photo.jpg&@1080+`.
+/// `photo.jpg&@1080+`, `Inbox.webp&@1080!`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub ask_options: bool,
     pub keep_original: bool,
+    pub auto_watch: bool,
     pub max_size: Option<u32>,
 }
 
@@ -39,6 +43,9 @@ fn peel_modifiers(name: &str, allow_any_size: bool) -> (&str, Modifiers) {
             rest = &rest[..rest.len() - 1];
         } else if !m.keep_original && rest.ends_with(KEEP_SUFFIX) {
             m.keep_original = true;
+            rest = &rest[..rest.len() - 1];
+        } else if !m.auto_watch && rest.ends_with(WATCH_SUFFIX) {
+            m.auto_watch = true;
             rest = &rest[..rest.len() - 1];
         } else if let Some((head, size)) = m
             .max_size
@@ -111,11 +118,15 @@ pub enum Decision {
     Restore,
 }
 
-/// A folder renamed by adding a format: `Holiday` → `Holiday.webp`.
+/// A folder renamed by adding a format:
+/// - One-shot (`Holiday` → `Holiday.webp`): converts once and restores `old`.
+/// - Auto-watch (`A` → `A.webp!` or `New folder` → `A.webp!`): settles the
+///   folder on disk as `settled_path` (`A`) and registers continuous watching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderConvert {
     pub target: String,
     pub modifiers: Modifiers,
+    pub settled_path: PathBuf,
 }
 
 /// `old` and `new` are the folder's paths before and after the rename.
@@ -128,11 +139,29 @@ pub fn decide_folder(
     if old.parent() != new.parent() {
         return None;
     }
-    let old_name = old.file_name()?.to_str()?;
     let (clean, modifiers) = split_modifiers(new.file_name()?.to_str()?);
-    let ext = clean.strip_prefix(old_name)?.strip_prefix('.')?;
-    let target = canonical_ext(&ext.to_ascii_lowercase());
-    writable(&target).then_some(FolderConvert { target, modifiers })
+    if modifiers.auto_watch {
+        let (stem, ext) = clean.rsplit_once('.')?;
+        let stem = stem.trim_end_matches([' ', '.']);
+        if stem.is_empty() || ext.is_empty() {
+            return None;
+        }
+        let target = canonical_ext(&ext.to_ascii_lowercase());
+        writable(&target).then_some(FolderConvert {
+            target,
+            modifiers,
+            settled_path: new.with_file_name(stem),
+        })
+    } else {
+        let old_name = old.file_name()?.to_str()?;
+        let ext = clean.strip_prefix(old_name)?.strip_prefix('.')?;
+        let target = canonical_ext(&ext.to_ascii_lowercase());
+        writable(&target).then_some(FolderConvert {
+            target,
+            modifiers,
+            settled_path: old.to_path_buf(),
+        })
+    }
 }
 
 /// True when `decide(old, new, ...)` could return anything other than
@@ -455,6 +484,7 @@ mod tests {
         let full = Modifiers {
             ask_options: true,
             keep_original: true,
+            auto_watch: false,
             max_size: Some(1080),
         };
         for name in [
@@ -464,6 +494,20 @@ mod tests {
             "a.jpg@1080+&",
         ] {
             assert_eq!(split_modifiers(name), ("a.jpg", full), "{name}");
+        }
+        let watch_full = Modifiers {
+            ask_options: false,
+            keep_original: true,
+            auto_watch: true,
+            max_size: Some(1080),
+        };
+        for name in [
+            "A.webp&@1080!",
+            "A.webp!&@1080",
+            "A.webp@1080! &".replace(' ', "").as_str(),
+            "A.webp&!@1080",
+        ] {
+            assert_eq!(split_modifiers(name), ("A.webp", watch_full), "{name}");
         }
         assert_eq!(split_modifiers("a.jpg"), ("a.jpg", Modifiers::default()));
         // Out of range without `+` or not a number: not a size mark.
@@ -477,6 +521,7 @@ mod tests {
                 Modifiers {
                     ask_options: true,
                     keep_original: false,
+                    auto_watch: false,
                     max_size: Some(20_000),
                 }
             )
@@ -488,6 +533,7 @@ mod tests {
                 Modifiers {
                     ask_options: true,
                     keep_original: false,
+                    auto_watch: false,
                     max_size: Some(0),
                 }
             )
@@ -540,14 +586,15 @@ mod tests {
                 modifiers: Modifiers {
                     keep_original: true,
                     ..Default::default()
-                }
+                },
+                settled_path: PathBuf::from("C:/a/Holiday"),
             })
         );
         assert_eq!(
             decide_folder(Path::new("C:/a/v1.2"), Path::new("C:/a/v1.2.JPEG"), w).map(|f| f.target),
             Some("jpg".into())
         );
-        // Renamed to something else, or a format it cannot write.
+        // Renamed to something else without `!`, or a format it cannot write.
         assert_eq!(
             decide_folder(Path::new("C:/a/Holiday"), Path::new("C:/a/Trip.webp"), w),
             None
@@ -558,6 +605,61 @@ mod tests {
         );
         assert_eq!(
             decide_folder(Path::new("C:/a/Holiday"), Path::new("C:/b/Holiday.webp"), w),
+            None
+        );
+    }
+
+    #[test]
+    fn bang_suffix_settles_existing_and_newly_created_watch_folders() {
+        let w = |id: &str| ["webp", "jpg", "png"].contains(&id);
+        assert_eq!(
+            decide_folder(Path::new("C:/a/A"), Path::new("C:/a/A.webp!"), w),
+            Some(FolderConvert {
+                target: "webp".into(),
+                modifiers: Modifiers {
+                    auto_watch: true,
+                    ..Default::default()
+                },
+                settled_path: PathBuf::from("C:/a/A"),
+            })
+        );
+        // Newly created folder (`New folder` -> `Drops.png&@1080!`) settles to `Drops`.
+        assert_eq!(
+            decide_folder(
+                Path::new("C:/a/New folder"),
+                Path::new("C:/a/Drops.png&@1080!"),
+                w
+            ),
+            Some(FolderConvert {
+                target: "png".into(),
+                modifiers: Modifiers {
+                    keep_original: true,
+                    auto_watch: true,
+                    max_size: Some(1080),
+                    ..Default::default()
+                },
+                settled_path: PathBuf::from("C:/a/Drops"),
+            })
+        );
+        // Dotted folder names keep their dots.
+        assert_eq!(
+            decide_folder(Path::new("C:/a/v1.2"), Path::new("C:/a/v1.2.JPEG!"), w),
+            Some(FolderConvert {
+                target: "jpg".into(),
+                modifiers: Modifiers {
+                    auto_watch: true,
+                    ..Default::default()
+                },
+                settled_path: PathBuf::from("C:/a/v1.2"),
+            })
+        );
+        // Empty stem or unwritable format is rejected.
+        assert_eq!(
+            decide_folder(Path::new("C:/a/New folder"), Path::new("C:/a/.webp!"), w),
+            None
+        );
+        assert_eq!(
+            decide_folder(Path::new("C:/a/A"), Path::new("C:/a/A.zip!"), w),
             None
         );
     }
@@ -752,6 +854,7 @@ mod tests {
                 modifiers: Modifiers {
                     ask_options: true,
                     keep_original: true,
+                    auto_watch: false,
                     max_size: Some(512),
                 },
                 final_path: "C:/p/photo.webp".into(),

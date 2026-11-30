@@ -14,7 +14,38 @@ use crate::rename_convert::watch::{buffer_bytes, is_remote_root, keep_watching, 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Cancels a blocking `ReadDirectoryChangesW` call immediately when a watched
+/// folder is paused, removed, renamed, or when the application shuts down.
+/// Holding the inner mutex across `CancelIoEx` and clearing `None` before
+/// `CloseHandle` prevents any handle-reuse race.
+#[derive(Default)]
+pub struct WatcherCancel(Mutex<Option<isize>>);
+
+impl WatcherCancel {
+    pub fn cancel(&self) {
+        #[cfg(windows)]
+        if let Some(raw) = *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
+            // SAFETY: `raw` is a live `CreateFileW` directory handle because the
+            // watcher thread clears `self.0` under this same mutex before `CloseHandle`.
+            unsafe {
+                let _ = windows_sys::Win32::System::IO::CancelIoEx(raw as _, std::ptr::null());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn set(&self, raw: isize) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(raw);
+    }
+
+    #[cfg(windows)]
+    fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
 
 /// Quiet window after the most recent filesystem event before Pass 1 probes.
 const QUIET_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -280,7 +311,9 @@ pub fn spawn_folder_watcher(
     expected_dir_id: Option<(u32, u64)>,
     tx: Sender<RawWatchMsg>,
     still_wanted: impl Fn() -> bool + Send + 'static,
-) {
+) -> Arc<WatcherCancel> {
+    let cancel = Arc::new(WatcherCancel::default());
+    let cancel_thread = Arc::clone(&cancel);
     let _ = std::thread::Builder::new()
         .name("zc-watch-dir".into())
         .spawn(move || {
@@ -303,6 +336,7 @@ pub fn spawn_folder_watcher(
                         expected_dir_id,
                         &tx,
                         &still_wanted,
+                        &cancel_thread,
                     );
                     if end != WatchEnd::Dropped {
                         let _ = tx.send(RawWatchMsg::WatchState {
@@ -317,6 +351,7 @@ pub fn spawn_folder_watcher(
                 std::thread::sleep,
             );
         });
+    cancel
 }
 
 #[cfg(windows)]
@@ -454,6 +489,7 @@ mod platform {
         expected_dir_id: Option<(u32, u64)>,
         tx: &Sender<RawWatchMsg>,
         still_wanted: &dyn Fn() -> bool,
+        cancel: &WatcherCancel,
     ) -> WatchEnd {
         let root_str = folder.to_string_lossy().trim_end_matches('\\').to_string() + "\\";
         let handle = unsafe {
@@ -469,6 +505,12 @@ mod platform {
         };
         if handle == INVALID_HANDLE_VALUE {
             return WatchEnd::CouldNotOpen;
+        }
+        cancel.set(handle as isize);
+        if !still_wanted() {
+            cancel.clear();
+            unsafe { CloseHandle(handle) };
+            return WatchEnd::Dropped;
         }
         let remote = is_remote_root(&root_str);
         let _ = tx.send(RawWatchMsg::WatchState {
@@ -498,6 +540,9 @@ mod platform {
                 )
             };
             if ok == 0 {
+                if !still_wanted() {
+                    end = WatchEnd::Dropped;
+                }
                 break;
             }
             end = WatchEnd::Stopped;
@@ -506,6 +551,7 @@ mod platform {
                 break;
             }
             if is_deleted_or_replaced(folder, expected_dir_id) {
+                cancel.clear();
                 unsafe { CloseHandle(handle) };
                 let _ = tx.send(RawWatchMsg::WatchState {
                     rule_id: rule_id.to_string(),
@@ -555,6 +601,7 @@ mod platform {
                 offset += info.NextEntryOffset as usize;
             }
         }
+        cancel.clear();
         unsafe { CloseHandle(handle) };
         end
     }
@@ -575,6 +622,7 @@ mod platform {
         _expected_dir_id: Option<(u32, u64)>,
         _tx: &Sender<RawWatchMsg>,
         _still_wanted: &dyn Fn() -> bool,
+        _cancel: &WatcherCancel,
     ) -> WatchEnd {
         WatchEnd::Dropped
     }

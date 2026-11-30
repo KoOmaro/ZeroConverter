@@ -270,9 +270,13 @@ impl RenameConvert {
                 for event in rx {
                     // While quitting, a rename is left as it is, as if the
                     // app were already closed.
-                    if this.enabled.load(Ordering::Relaxed) && !this.quitting.load(Ordering::SeqCst)
-                    {
-                        this.handle(&app, event);
+                    if !this.quitting.load(Ordering::SeqCst) {
+                        if this.enabled.load(Ordering::Relaxed) {
+                            this.handle(&app, event);
+                        } else if crate::watch_folders::is_watched_path(&event.old) {
+                            crate::watch_folders::state(&app)
+                                .on_directory_renamed(&app, &event.old, &event.new);
+                        }
                     }
                 }
             })
@@ -282,6 +286,10 @@ impl RenameConvert {
     fn handle(self: &Arc<Self>, app: &AppHandle, event: watch::Rename) {
         if event.new.is_dir() {
             self.handle_folder(app, &event);
+            return;
+        }
+        if crate::watch_folders::is_watched_path(&event.old) {
+            crate::watch_folders::state(app).on_directory_renamed(app, &event.old, &event.new);
             return;
         }
         if !rule::may_need_sniff(&event.old, &event.new, |id| self.known(id)) {
@@ -503,16 +511,18 @@ impl RenameConvert {
             .unwrap_or_else(|| source.to_string())
     }
 
-    /// `Holiday` → `Holiday.webp`: the folder gets its name back and every
-    /// file in it (subfolders too) that can become a WebP does.
+    /// `Holiday` → `Holiday.webp` converts once and restores `Holiday`.
+    /// `A` → `A.webp!` (or `New folder` → `A.webp!`) settles `A` on disk and
+    /// registers continuous auto-conversion.
     fn handle_folder(self: &Arc<Self>, app: &AppHandle, event: &watch::Rename) {
         let Some(plan) = rule::decide_folder(&event.old, &event.new, |id| self.writable(id)) else {
+            crate::watch_folders::state(app).on_directory_renamed(app, &event.old, &event.new);
             return;
         };
         debug(&format!("folder {:?} -> {plan:?}", event.new));
-        let folder = rename_back(&event.new, &event.old);
-        let name = event
-            .old
+        let folder = rename_back(&event.new, &plan.settled_path);
+        let name = plan
+            .settled_path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
@@ -520,7 +530,7 @@ impl RenameConvert {
         let upper = plan.target.to_uppercase();
         if let Some((title, body)) = folder_refusal(&plan) {
             // Nothing is planned, so nothing goes to the Recycle Bin.
-            let body = if folder == event.old {
+            let body = if folder == plan.settled_path {
                 tr(
                     body,
                     &[
@@ -532,6 +542,10 @@ impl RenameConvert {
                 tr("rename.stillNamed", &[("name", &base_name(&folder))])
             };
             notify(app, Tone::Warning, &tr(title, &[]), &body);
+            return;
+        }
+        if plan.modifiers.auto_watch {
+            self.handle_auto_watch_folder(app, event, &plan, &folder, &name, &upper);
             return;
         }
 
@@ -579,6 +593,87 @@ impl RenameConvert {
             let (tone, body) = folder_summary(&counts, large, taken, keep, started.elapsed());
             notify(&app, tone, &format!("{name} → {upper}"), &body);
         });
+    }
+
+    fn handle_auto_watch_folder(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        event: &watch::Rename,
+        plan: &rule::FolderConvert,
+        folder: &Path,
+        name: &str,
+        upper: &str,
+    ) {
+        if folder != plan.settled_path {
+            notify(
+                app,
+                Tone::Warning,
+                &format!("{name} → {upper}"),
+                &tr("rename.stillNamed", &[("name", &base_name(folder))]),
+            );
+            return;
+        }
+        let mut options = serde_json::Map::new();
+        if let Some(max_px) = plan.modifiers.max_size {
+            if self.registry.resolve_family(&plan.target) != AssetFamily::Image
+                || self
+                    .registry
+                    .needs_ffmpeg(&AssetFamily::Image, &plan.target)
+            {
+                notify(
+                    app,
+                    Tone::Warning,
+                    &tr("rename.sizePicturesTitle", &[]),
+                    &tr("rename.sizePicturesBody", &[]),
+                );
+                return;
+            }
+            options.insert("resize_mode".into(), "fit_box".into());
+            options.insert("resize_width".into(), max_px.into());
+            options.insert("resize_height".into(), max_px.into());
+        }
+
+        let watch_state = crate::watch_folders::state(app);
+        if event.old != *folder && crate::watch_folders::is_watched_path(&event.old) {
+            watch_state.on_directory_renamed(app, &event.old, folder);
+        }
+        if !watch_state.enabled.load(Ordering::Relaxed) {
+            let _ = watch_state.set_enabled(app, true);
+        }
+        let recycle_original = !self.should_keep_original(plan.modifiers.keep_original);
+        let rule = crate::settings::WatchFolderRule {
+            id: String::new(),
+            enabled: true,
+            path: folder.to_string_lossy().into_owned(),
+            dir_id: None,
+            target_format: plan.target.clone(),
+            recycle_original,
+            overwrite: false,
+            allow_large: false,
+            options,
+        };
+        match watch_state.upsert_rule(app, rule, true) {
+            Ok(saved_rule) => {
+                let needs_ff = [AssetFamily::Video, AssetFamily::Audio]
+                    .iter()
+                    .any(|fam| self.registry.needs_ffmpeg(fam, &saved_rule.target_format));
+                if needs_ff && crate::core::handlers::video::ffmpeg::locate().is_none() {
+                    crate::tray::open_settings(app, "video");
+                }
+                notify(
+                    app,
+                    Tone::Success,
+                    &tr("autoConvert.startedTitle", &[]),
+                    &tr(
+                        "autoConvert.startedBody",
+                        &[("name", name), ("format", upper)],
+                    ),
+                );
+            }
+            Err(err) => {
+                notify(app, Tone::Warning, &format!("{name} → {upper}"), &err);
+            }
+        }
     }
 
     /// The files of `folder` that become `plan.target`. `None` when the
@@ -1862,6 +1957,7 @@ mod tests {
         let plan = rule::FolderConvert {
             target: "webp".into(),
             modifiers: rule::Modifiers::default(),
+            settled_path: dir.path().to_path_buf(),
         };
         let FolderPlan {
             jobs,
@@ -2567,7 +2663,14 @@ mod tests {
             tr(body, &[("name", "Holiday"), ("plain", "Holiday.webp")]),
             "Holiday has its name back; nothing was converted. Rename it to Holiday.webp to convert with the standard settings."
         );
-        for new in ["Holiday.webp", "Holiday.webp&", "Holiday.webp@512"] {
+        assert!(folder_refusal(&plan("Holiday.webp+!")).is_some());
+        for new in [
+            "Holiday.webp",
+            "Holiday.webp&",
+            "Holiday.webp@512",
+            "Holiday.webp!",
+            "Holiday.webp&@512!",
+        ] {
             assert_eq!(folder_refusal(&plan(new)), None, "{new}");
         }
     }
@@ -2595,6 +2698,7 @@ mod tests {
         let plan = rule::FolderConvert {
             target: "webp".into(),
             modifiers: rule::Modifiers::default(),
+            settled_path: dir.path().to_path_buf(),
         };
         let FolderPlan { jobs, keep, .. } = rc.plan_folder(dir.path(), &plan).unwrap();
         assert_eq!(jobs.len(), 1);
