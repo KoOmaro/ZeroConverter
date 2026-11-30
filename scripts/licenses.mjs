@@ -38,7 +38,7 @@ export const extraNotices = {
 const NO_FILE = "Published without a license file; the manifest declares the license.";
 export const reviewedNoText = Object.fromEntries(
   [
-    "alloc-stdlib@0.2.2", "alloc-stdlib@0.3.0", "convert_case@0.4.0", "fax@0.2.6", "fax_derive@0.2.0",
+    "alloc-stdlib@0.2.2", "alloc-stdlib@0.3.0", "atomig-macro@0.4.0", "convert_case@0.4.0", "fax@0.2.6", "fax_derive@0.2.0",
     "fxhash@0.2.1", "mac@0.1.1", "match_token@0.1.0", "phf@0.8.0", "phf@0.10.1", "phf_codegen@0.8.0",
     "phf_generator@0.8.0", "phf_generator@0.10.0", "phf_macros@0.10.0", "phf_shared@0.8.0",
     "phf_shared@0.10.0", "profiling@1.0.17", "profiling-procmacros@1.0.17", "selectors@0.24.0",

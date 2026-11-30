@@ -48,7 +48,7 @@ The interface comes in 12 languages: English, Türkçe, Deutsch, Español, Fran�
 
 | | Read and write | Read only | Write only |
 |---|---|---|---|
-| **Images** | PNG, JPG, WebP, BMP, TIFF, ICO, QOI, TGA | SVG, GIF, PSD (composite), JPEG XL | PDF, AVIF |
+| **Images** | PNG, JPG, WebP, BMP, TIFF, ICO, QOI, TGA, AVIF | SVG, GIF, PSD (composite), JPEG XL | PDF |
 | **Game textures** | DDS (reads BC1–BC7; writes BC1–BC5, BC7), KTX2 (uncompressed RGBA8) | | |
 | **HDR** | OpenEXR, Radiance HDR | | |
 | **Audio** | WAV, MP3, FLAC, AIFF, Opus; M4A and AAC (written with FFmpeg) | OGG Vorbis | |

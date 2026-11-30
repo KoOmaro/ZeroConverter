@@ -1,40 +1,141 @@
-// AVIF output (ravif/rav1e via the already-included image crate).
-// AVIF input remains disabled: pure-Rust decoders currently have unverified
-// Windows/NASM and per-job threading costs. Do not falsely advertise it.
+// AVIF input and output: encoding via ravif/rav1e (through the image crate)
+// and single-image decoding via avif-parse + pure-Rust rav1d + yuv, bounded
+// to one thread per job and checked against the 100 MP pixel budget before
+// pixel allocation.
 use super::ImageFormatModule;
 use crate::app_error::AppError;
 use crate::conversion::types::FormatDescriptor;
-use crate::handlers::image::options;
-use crate::handlers::image::options::ImageOptions;
+use crate::handlers::image::options::{self, ImageOptions};
 use image::codecs::avif::AvifEncoder;
-use image::{DynamicImage, ExtendedColorType, ImageEncoder};
+use image::{
+    DynamicImage, ExtendedColorType, GrayImage, ImageBuffer, ImageEncoder, Luma, Rgb, RgbImage,
+    Rgba, RgbaImage,
+};
+use rav1d::include::dav1d::data::Dav1dData;
+use rav1d::include::dav1d::dav1d::{Dav1dContext, Dav1dSettings};
+use rav1d::include::dav1d::headers::{
+    Dav1dSequenceHeader, DAV1D_MC_BT2020_CL, DAV1D_MC_BT2020_NCL, DAV1D_MC_BT470BG, DAV1D_MC_BT601,
+    DAV1D_MC_BT709, DAV1D_MC_FCC, DAV1D_MC_IDENTITY, DAV1D_MC_SMPTE240, DAV1D_MC_SMPTE_YCGCO,
+    DAV1D_PIXEL_LAYOUT_I400, DAV1D_PIXEL_LAYOUT_I420, DAV1D_PIXEL_LAYOUT_I422,
+    DAV1D_PIXEL_LAYOUT_I444,
+};
+use rav1d::include::dav1d::picture::Dav1dPicture;
+use rav1d::src::lib::{
+    dav1d_close, dav1d_data_create, dav1d_data_unref, dav1d_default_settings, dav1d_get_picture,
+    dav1d_open, dav1d_picture_unref, dav1d_send_data,
+};
+use std::borrow::Cow;
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::mem::MaybeUninit;
 use std::path::Path;
+use std::ptr::{self, NonNull};
+use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix};
+
+const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 pub static MODULE: ImageFormatModule = ImageFormatModule {
     descriptor: FormatDescriptor {
         id: "avif",
         canonical_extension: "avif",
         aliases: &[],
-        can_read: false,
+        can_read: true,
         can_write: true,
     },
     sniff,
     dimensions,
-    decode: None,
+    decode: Some(decode),
     encode: Some(encode),
     options: &[&options::QUALITY],
 };
 
-// A write-only module must NOT claim input signatures. The current
-// validate_image_conversion() does not reject all unreadable inputs.
-fn sniff(_header: &[u8]) -> bool {
-    false
+/// Matches single-image (`avif`) and animated (`avis`) ISO BMFF headers so
+/// animated files reach `dimensions`/`validate` and get an explicit message
+/// instead of "unknown image format".
+fn sniff(header: &[u8]) -> bool {
+    header.len() >= 12 && &header[4..8] == b"ftyp" && matches!(&header[8..12], b"avif" | b"avis")
 }
 
-fn dimensions(_path: &Path) -> Result<(u32, u32), AppError> {
-    Err(AppError::Probe(
-        "AVIF input is not supported by this write-only codec".to_string(),
-    ))
+struct ParsedAvif {
+    data: avif_parse::AvifData,
+    width: u32,
+    height: u32,
+}
+
+fn map_parse_error(err: avif_parse::Error) -> AppError {
+    match err {
+        avif_parse::Error::Unsupported(msg) => AppError::Validate(msg.to_string()),
+        other => AppError::Probe(format!("Malformed AVIF: {other}")),
+    }
+}
+
+/// Parses the AVIF container and reads the primary item's OBU sequence header
+/// without decoding pixel planes.
+fn parse_container(path: &Path) -> Result<ParsedAvif, AppError> {
+    let file =
+        File::open(path).map_err(|e| AppError::Probe(format!("Failed to open AVIF: {e}")))?;
+    let len = file
+        .metadata()
+        .map_err(|e| AppError::Probe(format!("Failed to inspect AVIF: {e}")))?
+        .len();
+    if len > MAX_COMPRESSED_BYTES {
+        return Err(AppError::Probe(format!(
+            "AVIF file is larger than {MAX_COMPRESSED_BYTES} bytes"
+        )));
+    }
+    let mut reader = BufReader::new(file.take(MAX_COMPRESSED_BYTES + 1));
+    let data = avif_parse::read_avif(&mut reader).map_err(map_parse_error)?;
+    let meta = data.primary_item_metadata().map_err(map_parse_error)?;
+    let width = meta.max_frame_width.get();
+    let height = meta.max_frame_height.get();
+    if let Some(alpha_meta) = data.alpha_item_metadata().map_err(map_parse_error)? {
+        if alpha_meta.max_frame_width.get() != width || alpha_meta.max_frame_height.get() != height
+        {
+            return Err(AppError::Probe(
+                "AVIF alpha channel dimensions do not match primary image".to_string(),
+            ));
+        }
+    }
+    Ok(ParsedAvif {
+        data,
+        width,
+        height,
+    })
+}
+
+fn dimensions(path: &Path) -> Result<(u32, u32), AppError> {
+    let parsed = parse_container(path)?;
+    Ok((parsed.width, parsed.height))
+}
+
+fn decode(path: &Path) -> Result<DynamicImage, AppError> {
+    let mut parsed = parse_container(path)?;
+    crate::image_limits::check_pixel_budget(&crate::image_limits::dimensions_from_pair(
+        parsed.width,
+        parsed.height,
+    ))?;
+
+    let mut decoder = SingleThreadAv1Decoder::new()?;
+    let has_alpha = parsed.data.alpha_item.is_some();
+    let premultiplied = parsed.data.premultiplied_alpha;
+
+    let color_pic = decoder.decode_item(&parsed.data.primary_item)?;
+    let (mut decoded, color_mc) = picture_to_decoded(&color_pic, has_alpha)?;
+    drop(color_pic);
+
+    if let Some(alpha_bytes) = parsed.data.alpha_item.take() {
+        let alpha_pic = decoder.decode_item(&alpha_bytes)?;
+        if let Some(alpha_mc) = matrix_of(&alpha_pic).filter(|&mc| mc != ColorConversion::Gbr) {
+            if color_mc.unwrap_or(ColorConversion::Gbr) != alpha_mc {
+                return Err(AppError::Execute(
+                    "Unsupported AVIF: alpha channel carries incompatible color matrix".to_string(),
+                ));
+            }
+        }
+        apply_alpha(&mut decoded, &alpha_pic, premultiplied)?;
+    }
+
+    decoded.into_dynamic_image()
 }
 
 fn encode(image: &DynamicImage, options: &ImageOptions) -> Result<Vec<u8>, AppError> {
@@ -62,6 +163,787 @@ fn encode(image: &DynamicImage, options: &ImageOptions) -> Result<Vec<u8>, AppEr
     Ok(output)
 }
 
+// ---------------------------------------------------------------------------
+// Single-threaded rav1d wrapper & planar YUV/GBR/Monochrome conversion
+// ---------------------------------------------------------------------------
+
+struct SingleThreadAv1Decoder {
+    ctx: Option<Dav1dContext>,
+}
+
+struct OwnedPicture(Dav1dPicture);
+
+impl Drop for OwnedPicture {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was initialized by `dav1d_get_picture` or default-zeroed,
+        // and `dav1d_picture_unref` is idempotent on default/unreferenced pictures.
+        unsafe { dav1d_picture_unref(Some(NonNull::from(&mut self.0))) };
+    }
+}
+
+impl Drop for SingleThreadAv1Decoder {
+    fn drop(&mut self) {
+        // SAFETY: `self.ctx` was created by `dav1d_open` and is closed once here.
+        unsafe { dav1d_close(Some(NonNull::from(&mut self.ctx))) };
+    }
+}
+
+impl SingleThreadAv1Decoder {
+    fn new() -> Result<Self, AppError> {
+        // SAFETY: `dav1d_default_settings` fully initializes `Dav1dSettings`, and
+        // `dav1d_open` initializes `ctx` on zero return.
+        unsafe {
+            let mut settings = MaybeUninit::<Dav1dSettings>::uninit();
+            dav1d_default_settings(NonNull::from(&mut settings).cast());
+            let settings = settings.assume_init_mut();
+            // ZeroConverter schedules concurrency across jobs; keep 1 thread per decoder.
+            settings.n_threads = 1;
+            settings.max_frame_delay = 1;
+            settings.apply_grain = 1;
+            settings.frame_size_limit = crate::image_limits::MAX_IMAGE_PIXELS as u32;
+
+            let mut ctx = None;
+            let res = dav1d_open(Some(NonNull::from(&mut ctx)), Some(NonNull::from(settings)));
+            if res.0 != 0 {
+                return Err(AppError::Execute(format!(
+                    "Failed to initialize AV1 decoder ({})",
+                    res.0.unsigned_abs()
+                )));
+            }
+            Ok(Self { ctx })
+        }
+    }
+
+    fn decode_item(&mut self, av1_data: &[u8]) -> Result<OwnedPicture, AppError> {
+        if av1_data.is_empty() {
+            return Err(AppError::Execute(
+                "AVIF item bitstream is empty".to_string(),
+            ));
+        }
+        let ctx = self
+            .ctx
+            .ok_or_else(|| AppError::Execute("AV1 decoder context is closed".to_string()))?;
+
+        // SAFETY: `ctx` is a live `Dav1dContext` owned exclusively by `&mut self`.
+        // `Dav1dData` and `Dav1dPicture` buffers are managed through rav1d's
+        // create/unref lifecycle on every exit path.
+        unsafe {
+            let mut data = Dav1dData::default();
+            let mut last_pic: Option<OwnedPicture> = None;
+
+            let send_res = (|| -> Result<(), AppError> {
+                let buf = dav1d_data_create(Some(NonNull::from(&mut data)), av1_data.len());
+                let Some(buf) = NonNull::new(buf) else {
+                    return Err(AppError::Execute(
+                        "Out of memory allocating AV1 bitstream buffer".to_string(),
+                    ));
+                };
+                ptr::copy_nonoverlapping(av1_data.as_ptr(), buf.as_ptr(), av1_data.len());
+
+                loop {
+                    let res = dav1d_send_data(Some(ctx), Some(NonNull::from(&mut data)));
+                    if res.0 == 0 {
+                        return Ok(());
+                    }
+                    let mut pending = OwnedPicture(Dav1dPicture::default());
+                    let drain = dav1d_get_picture(Some(ctx), Some(NonNull::from(&mut pending.0)));
+                    if drain.0 != 0 {
+                        return Err(AppError::Execute(format!(
+                            "Failed to decode AVIF bitstream ({})",
+                            res.0.unsigned_abs()
+                        )));
+                    }
+                    last_pic = Some(pending);
+                }
+            })();
+
+            dav1d_data_unref(Some(NonNull::from(&mut data)));
+            send_res?;
+
+            loop {
+                let mut pic = OwnedPicture(Dav1dPicture::default());
+                let res = dav1d_get_picture(Some(ctx), Some(NonNull::from(&mut pic.0)));
+                if res.0 != 0 {
+                    if let Some(final_pic) = last_pic {
+                        return Ok(final_pic);
+                    }
+                    return Err(AppError::Execute(format!(
+                        "AVIF bitstream produced no decodable frame ({})",
+                        res.0.unsigned_abs()
+                    )));
+                }
+                last_pic = Some(pic);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subsampling {
+    Mono,
+    Cs420,
+    Cs422,
+    Cs444,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ColorConversion {
+    Gbr,
+    YCgCo,
+    Matrix(YuvStandardMatrix),
+}
+
+enum DecodedPixels {
+    Gray8 { w: u32, h: u32, buf: Vec<u8> },
+    Rgb8 { w: u32, h: u32, buf: Vec<u8> },
+    Rgba8 { w: u32, h: u32, buf: Vec<u8> },
+    Gray16 { w: u32, h: u32, buf: Vec<u16> },
+    Rgb16 { w: u32, h: u32, buf: Vec<u16> },
+    Rgba16 { w: u32, h: u32, buf: Vec<u16> },
+}
+
+impl DecodedPixels {
+    fn into_dynamic_image(self) -> Result<DynamicImage, AppError> {
+        let corrupt = || AppError::Execute("Decoded AVIF buffer size mismatch".to_string());
+        Ok(match self {
+            Self::Gray8 { w, h, buf } => {
+                DynamicImage::ImageLuma8(GrayImage::from_raw(w, h, buf).ok_or_else(corrupt)?)
+            }
+            Self::Rgb8 { w, h, buf } => {
+                DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, buf).ok_or_else(corrupt)?)
+            }
+            Self::Rgba8 { w, h, buf } => {
+                DynamicImage::ImageRgba8(RgbaImage::from_raw(w, h, buf).ok_or_else(corrupt)?)
+            }
+            Self::Gray16 { w, h, buf } => DynamicImage::ImageLuma16(
+                ImageBuffer::<Luma<u16>, Vec<u16>>::from_raw(w, h, buf).ok_or_else(corrupt)?,
+            ),
+            Self::Rgb16 { w, h, buf } => DynamicImage::ImageRgb16(
+                ImageBuffer::<Rgb<u16>, Vec<u16>>::from_raw(w, h, buf).ok_or_else(corrupt)?,
+            ),
+            Self::Rgba16 { w, h, buf } => DynamicImage::ImageRgba16(
+                ImageBuffer::<Rgba<u16>, Vec<u16>>::from_raw(w, h, buf).ok_or_else(corrupt)?,
+            ),
+        })
+    }
+}
+
+fn seq_hdr(pic: &OwnedPicture) -> Option<&Dav1dSequenceHeader> {
+    // SAFETY: When `seq_hdr` is `Some(NonNull)`, rav1d keeps it valid for the
+    // lifetime of `Dav1dPicture`.
+    unsafe { Some(pic.0.seq_hdr?.as_ref()) }
+}
+
+fn picture_range(pic: &OwnedPicture) -> YuvRange {
+    match seq_hdr(pic) {
+        Some(hdr) if hdr.color_range != 0 => YuvRange::Full,
+        _ => YuvRange::Limited,
+    }
+}
+
+fn matrix_of(pic: &OwnedPicture) -> Option<ColorConversion> {
+    Some(match seq_hdr(pic)?.mtrx {
+        DAV1D_MC_IDENTITY => ColorConversion::Gbr,
+        DAV1D_MC_SMPTE_YCGCO => ColorConversion::YCgCo,
+        DAV1D_MC_BT709 => ColorConversion::Matrix(YuvStandardMatrix::Bt709),
+        DAV1D_MC_FCC => ColorConversion::Matrix(YuvStandardMatrix::Fcc),
+        DAV1D_MC_BT470BG | DAV1D_MC_BT601 => ColorConversion::Matrix(YuvStandardMatrix::Bt601),
+        DAV1D_MC_SMPTE240 => ColorConversion::Matrix(YuvStandardMatrix::Smpte240),
+        DAV1D_MC_BT2020_NCL | DAV1D_MC_BT2020_CL => {
+            ColorConversion::Matrix(YuvStandardMatrix::Bt2020)
+        }
+        _ => return None,
+    })
+}
+
+fn resolve_conversion(pic: &OwnedPicture) -> Result<ColorConversion, AppError> {
+    match seq_hdr(pic) {
+        None => Ok(ColorConversion::Matrix(YuvStandardMatrix::Bt601)),
+        Some(hdr) => matrix_of(pic).ok_or_else(|| {
+            // Unspecified (2) defaults to BT.601 like standard AVIF viewers.
+            if hdr.mtrx == 2 {
+                return AppError::Internal(String::new());
+            }
+            AppError::Execute(format!(
+                "Unsupported AVIF color matrix coefficients ({})",
+                hdr.mtrx
+            ))
+        }),
+    }
+    .or_else(|e| match e {
+        AppError::Internal(_) => Ok(ColorConversion::Matrix(YuvStandardMatrix::Bt601)),
+        other => Err(other),
+    })
+}
+
+fn subsampling_of(pic: &OwnedPicture) -> Result<Subsampling, AppError> {
+    match pic.0.p.layout {
+        DAV1D_PIXEL_LAYOUT_I400 => Ok(Subsampling::Mono),
+        DAV1D_PIXEL_LAYOUT_I420 => Ok(Subsampling::Cs420),
+        DAV1D_PIXEL_LAYOUT_I422 => Ok(Subsampling::Cs422),
+        DAV1D_PIXEL_LAYOUT_I444 => Ok(Subsampling::Cs444),
+        other => Err(AppError::Execute(format!(
+            "Unsupported AVIF pixel layout ({other:?})"
+        ))),
+    }
+}
+
+fn plane_dims(w: usize, h: usize, plane: usize, sub: Subsampling) -> (usize, usize) {
+    if plane == 0 {
+        return (w, h);
+    }
+    match sub {
+        Subsampling::Cs420 => ((w + 1) >> 1, (h + 1) >> 1),
+        Subsampling::Cs422 => ((w + 1) >> 1, h),
+        Subsampling::Cs444 | Subsampling::Mono => (w, h),
+    }
+}
+
+/// Borrows an 8-bit plane `(slice, stride_in_bytes)` from `pic`.
+fn plane_u8(
+    pic: &OwnedPicture,
+    plane: usize,
+    sub: Subsampling,
+) -> Result<(&[u8], usize, usize, usize), AppError> {
+    let w =
+        usize::try_from(pic.0.p.w).map_err(|_| AppError::Execute("Invalid AVIF width".into()))?;
+    let h =
+        usize::try_from(pic.0.p.h).map_err(|_| AppError::Execute("Invalid AVIF height".into()))?;
+    let (pw, ph) = plane_dims(w, h, plane, sub);
+    let ptr =
+        pic.0.data[plane].ok_or_else(|| AppError::Execute("Missing AVIF pixel plane".into()))?;
+    let stride = usize::try_from(pic.0.stride[usize::from(plane != 0)])
+        .map_err(|_| AppError::Execute("Negative AVIF plane stride".into()))?;
+    if stride < pw || pw == 0 || ph == 0 {
+        return Err(AppError::Execute("Invalid AVIF plane geometry".into()));
+    }
+    let total = stride
+        .checked_mul(ph)
+        .ok_or_else(|| AppError::Execute("AVIF plane size overflow".into()))?;
+    // SAFETY: rav1d allocates at least `stride * ph` bytes for each active plane
+    // and keeps the buffer valid until `OwnedPicture` is dropped.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.as_ptr().cast::<u8>(), total) };
+    Ok((bytes, stride, pw, ph))
+}
+
+struct Plane16<'a> {
+    samples: Cow<'a, [u16]>,
+    stride: usize,
+    width: usize,
+    height: usize,
+}
+
+/// Borrows or copies a 10/12-bit plane from `pic`.
+fn plane_u16<'a>(
+    pic: &'a OwnedPicture,
+    plane: usize,
+    sub: Subsampling,
+) -> Result<Plane16<'a>, AppError> {
+    let w =
+        usize::try_from(pic.0.p.w).map_err(|_| AppError::Execute("Invalid AVIF width".into()))?;
+    let h =
+        usize::try_from(pic.0.p.h).map_err(|_| AppError::Execute("Invalid AVIF height".into()))?;
+    let (pw, ph) = plane_dims(w, h, plane, sub);
+    let ptr =
+        pic.0.data[plane].ok_or_else(|| AppError::Execute("Missing AVIF pixel plane".into()))?;
+    let stride_bytes = usize::try_from(pic.0.stride[usize::from(plane != 0)])
+        .map_err(|_| AppError::Execute("Negative AVIF plane stride".into()))?;
+    if !stride_bytes.is_multiple_of(2) {
+        return Err(AppError::Execute("Unaligned AVIF 16-bit stride".into()));
+    }
+    let stride = stride_bytes / 2;
+    if stride < pw || pw == 0 || ph == 0 {
+        return Err(AppError::Execute("Invalid AVIF plane geometry".into()));
+    }
+    let total_u16 = stride
+        .checked_mul(ph)
+        .ok_or_else(|| AppError::Execute("AVIF plane size overflow".into()))?;
+    let raw_ptr = ptr.as_ptr().cast::<u8>();
+    // SAFETY: `stride_bytes * ph == total_u16 * 2` bytes are valid in `pic`.
+    let raw_bytes = unsafe { std::slice::from_raw_parts(raw_ptr, total_u16 * 2) };
+    let samples = if (raw_ptr as usize).is_multiple_of(std::mem::align_of::<u16>()) {
+        // SAFETY: Alignment was just verified and `total_u16` elements fit in `raw_bytes`.
+        Cow::Borrowed(unsafe { std::slice::from_raw_parts(raw_ptr.cast::<u16>(), total_u16) })
+    } else {
+        Cow::Owned(
+            raw_bytes
+                .chunks_exact(2)
+                .map(|b| u16::from_ne_bytes([b[0], b[1]]))
+                .collect(),
+        )
+    };
+    Ok(Plane16 {
+        samples,
+        stride,
+        width: pw,
+        height: ph,
+    })
+}
+
+fn expand_luma16(v: u16, bits: u32, range: YuvRange) -> u16 {
+    let (min, span) = match range {
+        YuvRange::Full => (0u32, (1u32 << bits) - 1),
+        YuvRange::Limited => (16u32 << (bits - 8), 219u32 << (bits - 8)),
+    };
+    let clamped = u32::from(v).saturating_sub(min).min(span);
+    ((clamped * 65_535 + span / 2) / span) as u16
+}
+
+fn expand_luma8(v: u8, range: YuvRange) -> u8 {
+    match range {
+        YuvRange::Full => v,
+        YuvRange::Limited => (expand_luma16(u16::from(v), 8, range) >> 8) as u8,
+    }
+}
+
+fn picture_to_decoded(
+    pic: &OwnedPicture,
+    has_alpha: bool,
+) -> Result<(DecodedPixels, Option<ColorConversion>), AppError> {
+    let w = u32::try_from(pic.0.p.w)
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| AppError::Execute("AVIF frame has invalid width".into()))?;
+    let h = u32::try_from(pic.0.p.h)
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| AppError::Execute("AVIF frame has invalid height".into()))?;
+    crate::image_limits::check_pixel_budget(&crate::image_limits::dimensions_from_pair(w, h))?;
+
+    let bpc = pic.0.p.bpc;
+    let sub = subsampling_of(pic)?;
+    let range = picture_range(pic);
+    let pixels = (w as usize) * (h as usize);
+
+    if sub == Subsampling::Mono {
+        return match bpc {
+            8 => {
+                let (y, stride, _, _) = plane_u8(pic, 0, sub)?;
+                if has_alpha {
+                    let mut out = Vec::with_capacity(pixels * 4);
+                    for row in 0..(h as usize) {
+                        for &lum in &y[row * stride..row * stride + (w as usize)] {
+                            let g = expand_luma8(lum, range);
+                            out.extend_from_slice(&[g, g, g, 255]);
+                        }
+                    }
+                    Ok((DecodedPixels::Rgba8 { w, h, buf: out }, None))
+                } else {
+                    let mut out = Vec::with_capacity(pixels);
+                    for row in 0..(h as usize) {
+                        for &lum in &y[row * stride..row * stride + (w as usize)] {
+                            out.push(expand_luma8(lum, range));
+                        }
+                    }
+                    Ok((DecodedPixels::Gray8 { w, h, buf: out }, None))
+                }
+            }
+            10 | 12 => {
+                let bits = bpc as u32;
+                let y = plane_u16(pic, 0, sub)?;
+                if has_alpha {
+                    let mut out = Vec::with_capacity(pixels * 4);
+                    for row in 0..(h as usize) {
+                        for &lum in &y.samples[row * y.stride..row * y.stride + (w as usize)] {
+                            let g = expand_luma16(lum, bits, range);
+                            out.extend_from_slice(&[g, g, g, 65_535]);
+                        }
+                    }
+                    Ok((DecodedPixels::Rgba16 { w, h, buf: out }, None))
+                } else {
+                    let mut out = Vec::with_capacity(pixels);
+                    for row in 0..(h as usize) {
+                        for &lum in &y.samples[row * y.stride..row * y.stride + (w as usize)] {
+                            out.push(expand_luma16(lum, bits, range));
+                        }
+                    }
+                    Ok((DecodedPixels::Gray16 { w, h, buf: out }, None))
+                }
+            }
+            other => Err(AppError::Execute(format!(
+                "Unsupported AVIF bit depth ({other})"
+            ))),
+        };
+    }
+
+    let conv = resolve_conversion(pic)?;
+    let recorded_mc = matrix_of(pic);
+
+    match bpc {
+        8 => {
+            let (y, ys, _, _) = plane_u8(pic, 0, sub)?;
+            let (u, us, _, _) = plane_u8(pic, 1, sub)?;
+            let (v, vs, _, _) = plane_u8(pic, 2, sub)?;
+            let planar = YuvPlanarImage {
+                y_plane: y,
+                y_stride: ys as u32,
+                u_plane: u,
+                u_stride: us as u32,
+                v_plane: v,
+                v_stride: vs as u32,
+                width: w,
+                height: h,
+            };
+            let channels = if has_alpha { 4 } else { 3 };
+            let mut out = vec![0u8; pixels * channels];
+            let dst_stride = w * (channels as u32);
+            convert_yuv8(&planar, &mut out, dst_stride, sub, conv, range, has_alpha)?;
+            let decoded = if has_alpha {
+                DecodedPixels::Rgba8 { w, h, buf: out }
+            } else {
+                DecodedPixels::Rgb8 { w, h, buf: out }
+            };
+            Ok((decoded, recorded_mc))
+        }
+        10 | 12 => {
+            let bits = bpc as u32;
+            let y = plane_u16(pic, 0, sub)?;
+            let u = plane_u16(pic, 1, sub)?;
+            let v = plane_u16(pic, 2, sub)?;
+            let planar = YuvPlanarImage {
+                y_plane: y.samples.as_ref(),
+                y_stride: y.stride as u32,
+                u_plane: u.samples.as_ref(),
+                u_stride: u.stride as u32,
+                v_plane: v.samples.as_ref(),
+                v_stride: v.stride as u32,
+                width: w,
+                height: h,
+            };
+            let channels = if has_alpha { 4 } else { 3 };
+            let mut out = vec![0u16; pixels * channels];
+            let dst_stride = w * (channels as u32);
+            convert_yuv16(
+                &planar, &mut out, dst_stride, sub, bits, conv, range, has_alpha,
+            )?;
+            // Scale 10-bit or 12-bit samples into full [0..65535] u16 range.
+            let shift = 16 - bits;
+            let low_shift = bits - shift;
+            for sample in &mut out {
+                *sample = (*sample << shift) | (*sample >> low_shift);
+            }
+            let decoded = if has_alpha {
+                DecodedPixels::Rgba16 { w, h, buf: out }
+            } else {
+                DecodedPixels::Rgb16 { w, h, buf: out }
+            };
+            Ok((decoded, recorded_mc))
+        }
+        other => Err(AppError::Execute(format!(
+            "Unsupported AVIF bit depth ({other})"
+        ))),
+    }
+}
+
+fn convert_yuv8(
+    planar: &YuvPlanarImage<'_, u8>,
+    dst: &mut [u8],
+    dst_stride: u32,
+    sub: Subsampling,
+    conv: ColorConversion,
+    range: YuvRange,
+    has_alpha: bool,
+) -> Result<(), AppError> {
+    let res = match (conv, sub) {
+        (ColorConversion::Gbr, Subsampling::Cs444) => {
+            if has_alpha {
+                yuv::gbr_to_rgba(planar, dst, dst_stride, range)
+            } else {
+                yuv::gbr_to_rgb(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::Gbr, _) => {
+            return Err(AppError::Execute(
+                "Unsupported AVIF: identity color matrix with chroma subsampling".into(),
+            ))
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs444) => {
+            if has_alpha {
+                yuv::ycgco444_to_rgba(planar, dst, dst_stride, range)
+            } else {
+                yuv::ycgco444_to_rgb(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs422) => {
+            if has_alpha {
+                yuv::ycgco422_to_rgba(planar, dst, dst_stride, range)
+            } else {
+                yuv::ycgco422_to_rgb(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs420) => {
+            if has_alpha {
+                yuv::ycgco420_to_rgba(planar, dst, dst_stride, range)
+            } else {
+                yuv::ycgco420_to_rgb(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs444) => {
+            if has_alpha {
+                yuv::yuv444_to_rgba(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::yuv444_to_rgb(planar, dst, dst_stride, range, m)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs422) => {
+            if has_alpha {
+                yuv::yuv422_to_rgba(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::yuv422_to_rgb(planar, dst, dst_stride, range, m)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs420) => {
+            if has_alpha {
+                yuv::yuv420_to_rgba(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::yuv420_to_rgb(planar, dst, dst_stride, range, m)
+            }
+        }
+        (_, Subsampling::Mono) => {
+            return Err(AppError::Execute("Unexpected monochrome YUV call".into()))
+        }
+    };
+    res.map_err(|e| AppError::Execute(format!("Failed to convert AVIF YUV planes: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_yuv16(
+    planar: &YuvPlanarImage<'_, u16>,
+    dst: &mut [u16],
+    dst_stride: u32,
+    sub: Subsampling,
+    bits: u32,
+    conv: ColorConversion,
+    range: YuvRange,
+    has_alpha: bool,
+) -> Result<(), AppError> {
+    let res = match (conv, sub, bits) {
+        (ColorConversion::Gbr, Subsampling::Cs444, 10) => {
+            if has_alpha {
+                yuv::gb10_to_rgba10(planar, dst, dst_stride, range)
+            } else {
+                yuv::gb10_to_rgb10(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::Gbr, Subsampling::Cs444, 12) => {
+            if has_alpha {
+                yuv::gb12_to_rgba12(planar, dst, dst_stride, range)
+            } else {
+                yuv::gb12_to_rgb12(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::Gbr, _, _) => {
+            return Err(AppError::Execute(
+                "Unsupported AVIF: identity color matrix with subsampling".into(),
+            ))
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs444, 10) => {
+            if has_alpha {
+                yuv::icgc410_to_rgba10(planar, dst, dst_stride, range)
+            } else {
+                yuv::icgc410_to_rgb10(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs422, 10) => {
+            if has_alpha {
+                yuv::icgc210_to_rgba10(planar, dst, dst_stride, range)
+            } else {
+                yuv::icgc210_to_rgb10(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs420, 10) => {
+            if has_alpha {
+                yuv::icgc010_to_rgba10(planar, dst, dst_stride, range)
+            } else {
+                yuv::icgc010_to_rgb10(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs444, 12) => {
+            if has_alpha {
+                yuv::icgc412_to_rgba12(planar, dst, dst_stride, range)
+            } else {
+                yuv::icgc412_to_rgb12(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs422, 12) => {
+            if has_alpha {
+                yuv::icgc212_to_rgba12(planar, dst, dst_stride, range)
+            } else {
+                yuv::icgc212_to_rgb12(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::YCgCo, Subsampling::Cs420, 12) => {
+            if has_alpha {
+                yuv::icgc012_to_rgba12(planar, dst, dst_stride, range)
+            } else {
+                yuv::icgc012_to_rgb12(planar, dst, dst_stride, range)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs444, 10) => {
+            if has_alpha {
+                yuv::i410_to_rgba10(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::i410_to_rgb10(planar, dst, dst_stride, range, m)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs444, 12) => {
+            if has_alpha {
+                yuv::i412_to_rgba12(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::i412_to_rgb12(planar, dst, dst_stride, range, m)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs422, 10) => {
+            if has_alpha {
+                yuv::i210_to_rgba10(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::i210_to_rgb10(planar, dst, dst_stride, range, m)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs422, 12) => {
+            if has_alpha {
+                yuv::i212_to_rgba12(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::i212_to_rgb12(planar, dst, dst_stride, range, m)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs420, 10) => {
+            if has_alpha {
+                yuv::i010_to_rgba10(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::i010_to_rgb10(planar, dst, dst_stride, range, m)
+            }
+        }
+        (ColorConversion::Matrix(m), Subsampling::Cs420, 12) => {
+            if has_alpha {
+                yuv::i012_to_rgba12(planar, dst, dst_stride, range, m)
+            } else {
+                yuv::i012_to_rgb12(planar, dst, dst_stride, range, m)
+            }
+        }
+        _ => {
+            return Err(AppError::Execute(
+                "Unsupported AVIF high-bit-depth layout".into(),
+            ))
+        }
+    };
+    res.map_err(|e| AppError::Execute(format!("Failed to convert 16-bit AVIF YUV planes: {e}")))
+}
+
+fn apply_alpha(
+    decoded: &mut DecodedPixels,
+    alpha_pic: &OwnedPicture,
+    premultiplied: bool,
+) -> Result<(), AppError> {
+    let sub = subsampling_of(alpha_pic)?;
+    let range = picture_range(alpha_pic);
+    let bpc = alpha_pic.0.p.bpc;
+
+    match (decoded, bpc) {
+        (DecodedPixels::Rgba8 { w, h, buf }, 8) => {
+            let (y, stride, pw, ph) = plane_u8(alpha_pic, 0, sub)?;
+            if pw != (*w as usize) || ph != (*h as usize) {
+                return Err(AppError::Execute(
+                    "AVIF alpha plane size does not match color plane".into(),
+                ));
+            }
+            let width = *w as usize;
+            for row in 0..(*h as usize) {
+                let y_row = &y[row * stride..row * stride + width];
+                let dst_row = &mut buf[row * width * 4..(row + 1) * width * 4];
+                for (lum, px) in y_row.iter().copied().zip(dst_row.chunks_exact_mut(4)) {
+                    let a = expand_luma8(lum, range);
+                    px[3] = a;
+                    if premultiplied && a != 0 && a != 255 {
+                        let a16 = u16::from(a);
+                        px[0] = ((u16::from(px[0]) * 255) / a16).min(255) as u8;
+                        px[1] = ((u16::from(px[1]) * 255) / a16).min(255) as u8;
+                        px[2] = ((u16::from(px[2]) * 255) / a16).min(255) as u8;
+                    }
+                }
+            }
+            Ok(())
+        }
+        (DecodedPixels::Rgba8 { w, h, buf }, 10 | 12) => {
+            let bits = bpc as u32;
+            let y = plane_u16(alpha_pic, 0, sub)?;
+            if y.width != (*w as usize) || y.height != (*h as usize) {
+                return Err(AppError::Execute(
+                    "AVIF alpha plane size does not match color plane".into(),
+                ));
+            }
+            let width = *w as usize;
+            for row in 0..(*h as usize) {
+                let y_row = &y.samples[row * y.stride..row * y.stride + width];
+                let dst_row = &mut buf[row * width * 4..(row + 1) * width * 4];
+                for (lum, px) in y_row.iter().copied().zip(dst_row.chunks_exact_mut(4)) {
+                    let a = (expand_luma16(lum, bits, range) >> 8) as u8;
+                    px[3] = a;
+                    if premultiplied && a != 0 && a != 255 {
+                        let a16 = u16::from(a);
+                        px[0] = ((u16::from(px[0]) * 255) / a16).min(255) as u8;
+                        px[1] = ((u16::from(px[1]) * 255) / a16).min(255) as u8;
+                        px[2] = ((u16::from(px[2]) * 255) / a16).min(255) as u8;
+                    }
+                }
+            }
+            Ok(())
+        }
+        (DecodedPixels::Rgba16 { w, h, buf }, 8) => {
+            let (y, stride, pw, ph) = plane_u8(alpha_pic, 0, sub)?;
+            if pw != (*w as usize) || ph != (*h as usize) {
+                return Err(AppError::Execute(
+                    "AVIF alpha plane size does not match color plane".into(),
+                ));
+            }
+            let width = *w as usize;
+            for row in 0..(*h as usize) {
+                let y_row = &y[row * stride..row * stride + width];
+                let dst_row = &mut buf[row * width * 4..(row + 1) * width * 4];
+                for (lum, px) in y_row.iter().copied().zip(dst_row.chunks_exact_mut(4)) {
+                    let a = expand_luma16(u16::from(lum), 8, range);
+                    px[3] = a;
+                    if premultiplied && a != 0 && a != 65_535 {
+                        let a32 = u32::from(a);
+                        px[0] = ((u32::from(px[0]) * 65_535) / a32).min(65_535) as u16;
+                        px[1] = ((u32::from(px[1]) * 65_535) / a32).min(65_535) as u16;
+                        px[2] = ((u32::from(px[2]) * 65_535) / a32).min(65_535) as u16;
+                    }
+                }
+            }
+            Ok(())
+        }
+        (DecodedPixels::Rgba16 { w, h, buf }, 10 | 12) => {
+            let bits = bpc as u32;
+            let y = plane_u16(alpha_pic, 0, sub)?;
+            if y.width != (*w as usize) || y.height != (*h as usize) {
+                return Err(AppError::Execute(
+                    "AVIF alpha plane size does not match color plane".into(),
+                ));
+            }
+            let width = *w as usize;
+            for row in 0..(*h as usize) {
+                let y_row = &y.samples[row * y.stride..row * y.stride + width];
+                let dst_row = &mut buf[row * width * 4..(row + 1) * width * 4];
+                for (lum, px) in y_row.iter().copied().zip(dst_row.chunks_exact_mut(4)) {
+                    let a = expand_luma16(lum, bits, range);
+                    px[3] = a;
+                    if premultiplied && a != 0 && a != 65_535 {
+                        let a32 = u32::from(a);
+                        px[0] = ((u32::from(px[0]) * 65_535) / a32).min(65_535) as u16;
+                        px[1] = ((u32::from(px[1]) * 65_535) / a32).min(65_535) as u16;
+                        px[2] = ((u32::from(px[2]) * 65_535) / a32).min(65_535) as u16;
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Err(AppError::Execute(
+            "Unsupported AVIF alpha bit depth or target layout".into(),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +961,17 @@ mod tests {
         DynamicImage::ImageRgb8(rgb)
     }
 
+    fn request(input: &Path, output: &Path, format: &str) -> ConversionRequest {
+        ConversionRequest {
+            family: AssetFamily::Image,
+            input_path: input.to_string_lossy().to_string(),
+            output_path: output.to_string_lossy().to_string(),
+            output_root: output.parent().unwrap().to_string_lossy().to_string(),
+            output_format: OutputFormat(format.to_string()),
+            options: serde_json::to_value(ImageOptions::default()).unwrap(),
+        }
+    }
+
     fn is_avif_header(bytes: &[u8]) -> bool {
         bytes.len() >= 16
             && &bytes[4..8] == b"ftyp"
@@ -89,6 +982,17 @@ mod tests {
     fn writer_produces_avif_signature() {
         let bytes = encode(&pixels(), &ImageOptions::default()).unwrap();
         assert!(is_avif_header(&bytes));
+        assert!(sniff(&bytes));
+    }
+
+    #[test]
+    fn sniffs_avif_and_avis_without_stealing_other_bmff_files() {
+        assert!(sniff(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"));
+        assert!(sniff(b"\x00\x00\x00\x1cftypavis\x00\x00\x00\x00"));
+        assert!(!sniff(b"\x00\x00\x00\x20ftypisom"));
+        assert!(!sniff(b"\x00\x00\x00\x20ftypM4A "));
+        assert!(!sniff(b"\x00\x00\x00\x14ftypqt  "));
+        assert!(!sniff(b"ftypavif"));
     }
 
     #[test]
@@ -121,29 +1025,169 @@ mod tests {
     }
 
     #[test]
-    fn png_to_avif_uses_public_handler_and_advertises_only_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("src.png");
-        let output = dir.path().join("out.avif");
-        pixels().save(&input).unwrap();
-        let req = ConversionRequest {
-            family: AssetFamily::Image,
-            input_path: input.to_string_lossy().to_string(),
-            output_path: output.to_string_lossy().to_string(),
-            output_root: dir.path().to_string_lossy().to_string(),
-            output_format: OutputFormat("avif".to_string()),
-            options: serde_json::to_value(ImageOptions::default()).unwrap(),
-        };
+    fn avif_is_advertised_as_input_and_output() {
         let handler = ImageConverterHandler;
-        handler.validate(&req).unwrap();
-        assert!(handler.execute(&req).unwrap().success);
-        assert!(is_avif_header(&std::fs::read(output).unwrap()));
         let caps = handler.capabilities();
-        assert!(!caps.iter().any(|c| c.input.0 == "avif"));
+        let avif_cap = caps
+            .iter()
+            .find(|c| c.input.0 == "avif")
+            .expect("AVIF input capability missing");
+        for target in ["png", "webp", "jpg", "dds", "ktx2", "pdf"] {
+            assert!(
+                avif_cap.outputs.iter().any(|o| o.0 == target),
+                "AVIF -> {target} missing"
+            );
+        }
         assert!(caps
             .iter()
             .any(|c| c.input.0 == "png" && c.outputs.iter().any(|o| o.0 == "avif")));
-        assert!(!sniff(b"\x00\x00\x00\x1cftypavif"));
+    }
+
+    /// Issue #16: PNG -> AVIF -> PNG and AVIF -> WebP round-trip with alpha preserved.
+    #[test]
+    fn png_to_avif_to_png_and_webp_preserves_dimensions_and_transparency() {
+        let dir = tempfile::tempdir().unwrap();
+        let png_in = dir.path().join("in.png");
+        let avif_mid = dir.path().join("mid.avif");
+        let png_out = dir.path().join("out.png");
+        let webp_out = dir.path().join("out.webp");
+
+        let source = RgbaImage::from_fn(32, 24, |x, y| {
+            if x < 8 {
+                Rgba([0, 0, 0, 0])
+            } else if x < 16 {
+                Rgba([220, 40, 60, 128])
+            } else {
+                Rgba([30, 180, (y * 8) as u8, 255])
+            }
+        });
+        source.save(&png_in).unwrap();
+
+        let handler = ImageConverterHandler;
+        let to_avif = request(&png_in, &avif_mid, "avif");
+        handler.validate(&to_avif).unwrap();
+        assert!(handler.execute(&to_avif).unwrap().success);
+        assert_eq!(handler.probe(&avif_mid).unwrap().0, "avif");
+        assert_eq!(dimensions(&avif_mid).unwrap(), (32, 24));
+
+        let to_png = request(&avif_mid, &png_out, "png");
+        handler.validate(&to_png).unwrap();
+        assert!(handler.execute(&to_png).unwrap().success);
+
+        let to_webp = request(&avif_mid, &webp_out, "webp");
+        handler.validate(&to_webp).unwrap();
+        assert!(handler.execute(&to_webp).unwrap().success);
+
+        let decoded = image::open(&png_out).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (32, 24));
+        // Transparent region stays transparent; semi-transparent stays mid-alpha; opaque stays opaque.
+        assert!(
+            decoded.get_pixel(2, 12)[3] <= 5,
+            "{:?}",
+            decoded.get_pixel(2, 12)
+        );
+        let mid_alpha = decoded.get_pixel(12, 12)[3];
+        assert!((100..=156).contains(&mid_alpha), "mid_alpha={mid_alpha}");
+        let opaque = decoded.get_pixel(24, 12);
+        assert!(opaque[3] >= 250, "{opaque:?}");
+        assert!(opaque[1] > 140 && opaque[0] < 80, "{opaque:?}");
+    }
+
+    #[test]
+    fn odd_dimensions_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let avif = dir.path().join("odd.avif");
+        let out = dir.path().join("odd.png");
+        let odd = DynamicImage::ImageRgb8(RgbImage::from_pixel(13, 9, Rgb([40, 120, 210])));
+        std::fs::write(&avif, encode(&odd, &ImageOptions::default()).unwrap()).unwrap();
+
+        assert_eq!(dimensions(&avif).unwrap(), (13, 9));
+        let handler = ImageConverterHandler;
+        let req = request(&avif, &out, "png");
+        handler.validate(&req).unwrap();
+        assert!(handler.execute(&req).unwrap().success);
+        assert_eq!(image::open(&out).unwrap().to_rgb8().dimensions(), (13, 9));
+    }
+
+    #[test]
+    fn truncated_corrupt_and_animated_avif_are_rejected_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let handler = ImageConverterHandler;
+
+        // Truncated inside ftyp/meta
+        let cut = dir.path().join("cut.avif");
+        let out = dir.path().join("out.png");
+        std::fs::write(&cut, b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00mif1").unwrap();
+        assert!(handler.validate(&request(&cut, &out, "png")).is_err());
+        assert!(!out.exists());
+
+        // Animated AVIF (`avis` major brand) gets an explicit validation error.
+        let avis = dir.path().join("anim.avif");
+        std::fs::write(&avis, b"\x00\x00\x00\x18ftypavis\x00\x00\x00\x00avisisom").unwrap();
+        let err = handler.validate(&request(&avis, &out, "png")).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Validate(m) if m.contains("Animated AVIF")),
+            "unexpected error: {err:?}"
+        );
+        assert!(!out.exists());
+    }
+
+    /// Minimal AV1 Sequence Header OBU claiming `width x height` (8-bit 4:2:0 still picture),
+    /// wrapped in a valid ISOBMFF AVIF container so `dimensions()` checks the pixel budget
+    /// before any AV1 frame buffer is allocated.
+    fn synthetic_avif_with_dimensions(width: u32, height: u32) -> Vec<u8> {
+        let mut bits = Vec::<bool>::new();
+        let mut push_bits = |val: u32, count: usize| {
+            for shift in (0..count).rev() {
+                bits.push(((val >> shift) & 1) != 0);
+            }
+        };
+        push_bits(0, 3); // seq_profile = 0
+        push_bits(1, 1); // still_picture = 1
+        push_bits(1, 1); // reduced_still_picture_header = 1
+        push_bits(0, 5); // seq_level_idx[0] = 0
+        push_bits(15, 4); // frame_width_bits_minus_1 = 15 (16-bit width)
+        push_bits(15, 4); // frame_height_bits_minus_1 = 15 (16-bit height)
+        push_bits(width - 1, 16);
+        push_bits(height - 1, 16);
+        push_bits(0, 1); // high_bitdepth = 0 (8-bit)
+        push_bits(0, 1); // chroma_sample_position = 0
+        push_bits(0, 1); // color_description_present_flag = 0
+        push_bits(1, 1); // color_range = 1
+        push_bits(0, 2); // chroma_sample_position = 0
+        push_bits(0, 1); // film_grain_params_present = 0
+        bits.push(true); // trailing_one_bit
+        while !bits.len().is_multiple_of(8) {
+            bits.push(false);
+        }
+        let payload: Vec<u8> = bits
+            .chunks(8)
+            .map(|byte| byte.iter().fold(0u8, |acc, &b| (acc << 1) | u8::from(b)))
+            .collect();
+
+        // OBU header: obu_type = 1 (OBU_SEQUENCE_HEADER), obu_has_size_field = 1 -> 0x0A
+        let mut obu = vec![0x0A, payload.len() as u8];
+        obu.extend_from_slice(&payload);
+        avif_serialize::serialize_to_vec(&obu, None, width, height, 8)
+    }
+
+    #[test]
+    fn header_over_pixel_budget_is_rejected_before_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let huge = dir.path().join("huge.avif");
+        let out = dir.path().join("out.png");
+        // 12,000 x 10,000 = 120 MP > 100 MP budget
+        std::fs::write(&huge, synthetic_avif_with_dimensions(12_000, 10_000)).unwrap();
+
+        assert_eq!(dimensions(&huge).unwrap(), (12_000, 10_000));
+        let err = ImageConverterHandler
+            .validate(&request(&huge, &out, "png"))
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Validate(m) if m.contains("exceed safe limit")),
+            "unexpected error: {err:?}"
+        );
+        assert!(!out.exists());
     }
 
     #[test]
@@ -153,21 +1197,29 @@ mod tests {
     }
 
     // Required performance probe, intentionally opt-in because it is expensive.
-    // Run with: cargo test avif_4k_encoding_time -- --ignored --nocapture
-    // Record a measured value in 04_VALIDATION.md; source code is not a measurement.
+    // Run with: cargo test avif_4k_ -- --ignored --nocapture
     #[test]
     #[ignore = "4K CPU benchmark; run on target hardware"]
-    fn avif_4k_encoding_time() {
+    fn avif_4k_encoding_and_decoding_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("4k.avif");
         let source = image::RgbImage::from_fn(3840, 2160, |x, y| {
             image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8])
         });
-        let start = std::time::Instant::now();
+        let start_enc = std::time::Instant::now();
         let bytes = encode(&DynamicImage::ImageRgb8(source), &ImageOptions::default()).unwrap();
+        let enc_elapsed = start_enc.elapsed();
+        std::fs::write(&path, &bytes).unwrap();
+
+        let start_dec = std::time::Instant::now();
+        let decoded = decode(&path).unwrap();
+        let dec_elapsed = start_dec.elapsed();
         eprintln!(
-            "AVIF 3840x2160 / quality 80 / speed 8 / 1 codec thread: {:?}; {} bytes",
-            start.elapsed(),
-            bytes.len()
+            "AVIF 3840x2160 (1 thread): encode={enc_elapsed:?} ({} bytes), decode={dec_elapsed:?} ({}x{})",
+            bytes.len(),
+            decoded.width(),
+            decoded.height()
         );
-        assert!(is_avif_header(&bytes));
+        assert_eq!((decoded.width(), decoded.height()), (3840, 2160));
     }
 }

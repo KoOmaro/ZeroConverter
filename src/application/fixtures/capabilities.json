@@ -369,7 +369,7 @@
           "id": "avif",
           "canonical_extension": "avif",
           "aliases": [],
-          "can_read": false,
+          "can_read": true,
           "can_write": true,
           "options": [
             {
@@ -1085,6 +1085,25 @@
         },
         {
           "input": "gif",
+          "outputs": [
+            "png",
+            "jpg",
+            "webp",
+            "bmp",
+            "tiff",
+            "avif",
+            "dds",
+            "exr",
+            "hdr",
+            "ktx2",
+            "qoi",
+            "tga",
+            "ico",
+            "pdf"
+          ]
+        },
+        {
+          "input": "avif",
           "outputs": [
             "png",
             "jpg",
