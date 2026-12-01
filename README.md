@@ -11,6 +11,7 @@ As a kid I renamed a video to `.mp3` and waited for it to become a song. ZeroCon
 
 - **Rename to convert:** `photo.png` → `photo.webp`, `texture.png` → `texture.dds`, `song.wav` → `song.mp3`.
 - **Whole folders:** rename a folder to `Album.jpg` and every file inside is converted. The folder keeps its name.
+- **Auto-convert folders:** rename a folder to `Inbox.webp!` (or add one in Settings › Auto-convert) and every compatible file copied, moved or saved into it converts automatically.
 - **Little extras in the name:** `photo.jpg@1080` resizes, `photo.webp&` keeps the original (or sends it to the Recycle Bin when **Keep the original file** is on in Settings), `photo.webp+` asks for quality first.
 - **An app window too:** drop in a pile of files, pick a format, watch the queue.
 - **Private:** no account, no uploads, no telemetry.
@@ -73,6 +74,7 @@ Rename a file's extension in Explorer to a format ZeroConverter can write, and i
   - `&` keeps the original file, or sends it to the Recycle Bin when **Keep the original file** is on in Settings: `photo.webp&`
   - `@N` limits the longer side to N pixels (images): `photo.webp@512`
   - `+` opens a small window for quality and size first: `photo.webp+`
+  - `!` on a folder (`Inbox.webp!`, or `New folder` → `Inbox.png&@1080!`) restores the clean folder name `Inbox`, adds a format badge to its Explorer icon, and continuously converts compatible files placed inside it (configurable per folder in Settings › Auto-convert).
 - **Folders:** rename a folder to `Album.webp` and the files inside it are converted (up to 2,000); the folder keeps its name. Hidden and system files are skipped. Adding `+` to a folder name does not open the options window: the folder gets its name back and nothing is converted.
 - **Hidden extensions:** works when Explorer hides file extensions.
 - **Right-click menu:** a per-user **ZeroConverter** submenu on supported files, no admin rights needed. It can be turned off in Settings and is removed on uninstall.

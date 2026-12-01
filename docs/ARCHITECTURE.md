@@ -14,7 +14,7 @@ src-tauri/crates/zeroconverter-core/  The engine: conversion rules, jobs, probin
                        (checked by architecture_tests.rs). The app and the CLI both use it.
 src-tauri/crates/zeroconverter-cli/   The `zeroconverter` command line (docs/CLI.md).
 src-tauri/crates/zero_fs/  How a finished output reaches the disk.
-src-tauri/src/rename_convert/, context_menu.rs, tray.rs, settings.rs, updater.rs   Desktop integration.
+src-tauri/src/rename_convert/, watch_folders/, context_menu.rs, tray.rs, settings.rs, updater.rs   Desktop integration.
 ```
 
 The backend is authoritative. The UI asks `get_app_capabilities` what can be read, written and converted, and shows only that. It never decides a route, an output path or whether an option is valid.
@@ -82,6 +82,15 @@ How a renamed file is swapped (`rename_convert/apply.rs`), so that the user's fi
 6. Single renames and menu copies go to a bounded queue (2,000) served by at most N worker threads (N = CPU count), started when needed and ended after 30 s idle. Folder workers and pool workers take the same N slots, so the app converts at most N files at once. A full queue gives the file its name back and shows one card per burst. A job that panics fails like any other (its file gets its name back when it is still the admitted file, and its claim is released); its worker goes on with the next item. Desktop icon placing is capped at 8 threads.
 7. Turning rename-to-convert off, quitting, or an update stops every job that has not swapped yet (menu copies stop only on quitting); the file gets its old name back. Quitting waits up to five seconds for a swap under way. Every job holds a claim on its file from admission to its end; dropping the claim frees the file on every path, and `in_flight` and `waiting` are never locked together. On Quit, `quitting` is set under `in_flight`, then the `+` waiting list and the queue are drained and their files get their names back; a rename that arrives while quitting is left as it is. A `+` window that cannot open cancels its job (name back, failure card), and the swap re-checks stop right before its first move. On the Desktop the new file is put back where the old icon was (`desktop.rs`, best effort); Explorer is asked for an icon position only when the file is directly on the user's Desktop or the Public Desktop.
 8. When a finished rename conversion lands at a different name from the one typed (`@N`, `+`, `&`), restores a kept original next to a plain rename, or reverts a file back to its old name, `shell_notice.rs` notifies the shell (`SHCNE_RENAMEITEM`, `SHCNE_CREATE` for newly created or restored files, and `SHCNE_UPDATEDIR`) right away and once more after 1.5 s off the rename thread so Explorer updates immediately and drops any stale typed label.
+
+## Auto-convert folders (Watch Folders)
+
+`src-tauri/src/watch_folders/` watches user-configured drop folders (`Settings::watch_folders`) and converts compatible files placed or saved inside them:
+
+- **Dedicated watchers & settle guard (`settle.rs`):** each active rule opens its own top-level `ReadDirectoryChangesW` (`bWatchSubtree = 0`) paired with a sticky manual-reset stop event (`CreateEventW` + `FILE_FLAG_OVERLAPPED`) and generation-versioned messages. Arrivals pass through a non-blocking two-stage settle check (`QUIET_DEBOUNCE` + `CONFIRM_GAP`), refusing 0-byte placeholders, active browser `.part`/`.crdownload` companions, cloud-dehydrated files (`FILE_FLAG_OPEN_NO_RECALL`), and files still open for writing (`share_mode(FILE_SHARE_READ)`).
+- **Idempotency & anti-loop (`state.rs`):** `safe_source_stamp` computes a cloud-safe Win32 `FILETIME` + 4 KB head/tail fingerprint (`watch-state.json`) so kept originals do not re-convert across restarts unless edited (`Ctrl+S`), and `SelfProducedLedger` prevents ZeroConverter's own outputs from re-triggering watchers.
+- **Explorer badge (`badge.rs`):** generates multi-size format-badged folder `.ico` files (`zc-watch-v1-<fmt>.ico`) in the app data folder and writes a managed `desktop.ini` (never overwriting user-authored `desktop.ini` files). Uninstall (`--unregister-menu`) removes all managed badges.
+- **Shared budget & safety (`mod.rs`):** shares `RenameConvert::in_flight` claims and worker slots (acquiring `ffmpeg_slots(1)` before general slots so video encodes never starve image/audio jobs), reserves conflict-free output names across concurrent same-stem inputs, verifies file identity before sending originals to the Recycle Bin, and cancels in-flight FFmpeg jobs cleanly via hierarchical `CancellationToken`s on pause, removal or quit.
 
 ## Updates
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- **Auto-convert folders ("Watch Folders", #17):** configure any folder so compatible images, textures, HDR, audio, or video copied, moved, or saved into it convert automatically to that folder's target format.
+- **Quick setup from File Explorer (`!`):** rename any folder to `Inbox.webp!` (or create a new folder ending in `!`, such as `Drops.png&@1080!`). ZeroConverter restores the clean folder name (`Inbox`, `Drops`), registers continuous auto-conversion, and converts compatible files placed inside.
+- **Folder format badge in File Explorer:** active auto-convert folders display a format badge on their folder icon (`WEBP`, `PNG`, `MP3`…) and localized hover tooltip via a ZeroConverter-managed `desktop.ini` (never overwriting custom user `desktop.ini` files, toggleable in Settings, and cleaned up automatically on removal or uninstall).
+- **Settings › Auto-convert (12 languages, including RTL):** manage watched folders individually — pause/resume per folder or globally (also from the system tray), change target format anytime (`WEBP` → `PNG`), choose per-folder original handling (*Keep originals* or *Move to Recycle Bin*), configure format-specific encoder options (quality, resize, Fit to 256×256 for ICO, DDS compression, audio bitrate/sample rate, video height), toggle overwrite and `> 100 MB` files, open folders in Explorer, and trigger **Convert existing files now**.
+- **Safe file-settle & loop protection:** waits for slow copies, downloads (`.part`, `.crdownload`), and editor saves (`Ctrl+S`) to finish without waking dehydrated OneDrive/iCloud placeholders (`FILE_FLAG_OPEN_NO_RECALL`), tracks content stamps across restarts so kept originals never duplicate unless modified, reserves unique output names across concurrent same-stem drops (`ab.png` + `ab.jpg` → `ab.webp` + `ab (2).webp`), follows folder and parent-folder renames in Explorer, and pauses automatically if a watched folder is deleted.
+
+### Fixed
+
+- Explorer `@N` resize mark now works with write-only image targets such as `PDF` (`Scans.pdf@1080!`), and adding `!` to a single file restores its original name with a clear notice that `!` is for folders.
+- Cached FFmpeg version lookups so status refreshes do not spawn repeated background `ffmpeg -version` processes.
+
 ## 0.1.4
 
 ### Added
