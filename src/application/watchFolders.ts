@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "../i18n";
 import { converterGateway } from "../platform/tauri/converterGateway";
 import { pickFolder } from "../platform/tauri/dialogGateway";
@@ -9,6 +9,7 @@ import {
   type WatchFolderRuleStatusDto,
 } from "../platform/tauri/watchFoldersGateway";
 import type { AppCapabilitiesDto } from "./converterTypes";
+import { createLatestOnly } from "./latestOnly.mjs";
 import type { OptionValues } from "./outputOptions.mjs";
 import { SettingsManager } from "./settingsStore";
 import {
@@ -20,8 +21,12 @@ import {
 
 export type { WatchFolderRuleDto, WatchFolderRuleStatusDto };
 
-/** Live state and mutations for continuous auto-convert ("watch") folders. */
-export function useWatchFolders() {
+/**
+ * Live state and mutations for continuous auto-convert ("watch") folders.
+ * When `active` is false (e.g. Settings dialog closed), background event/focus
+ * subscriptions pause so background conversions cost zero renderer work.
+ */
+export function useWatchFolders(active = true) {
   const [enabled, setEnabledState] = useState<boolean | null>(null);
   const [folderBadges, setFolderBadgesState] = useState<boolean | null>(null);
   const [rules, setRules] = useState<WatchFolderRuleStatusDto[]>([]);
@@ -29,24 +34,26 @@ export function useWatchFolders() {
   const [savedOptionDefaults, setSavedOptionDefaults] = useState<OptionValues>({});
   const [ffmpegAvailable, setFfmpegAvailable] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const statusGateRef = useRef(createLatestOnly());
 
   const refresh = useCallback(() => {
+    const token = statusGateRef.current.begin();
     watchFoldersGateway
       .status()
       .then((s) => {
+        if (!statusGateRef.current.isCurrent(token)) return;
         setEnabledState(s.enabled);
         setFolderBadgesState(s.folder_badges);
+        setFfmpegAvailable(Boolean(s.ffmpeg_available));
         setRules(s.rules ?? []);
       })
-      .catch(() => setEnabledState(null));
-    converterGateway
-      .ffmpegStatus()
-      .then((s) => setFfmpegAvailable(Boolean(s.available)))
-      .catch(() => {});
+      .catch(() => {
+        if (!statusGateRef.current.isCurrent(token)) return;
+        setEnabledState(null);
+      });
   }, []);
 
   useEffect(() => {
-    refresh();
     converterGateway
       .getAppCapabilities()
       .then(setCapabilities)
@@ -54,7 +61,14 @@ export function useWatchFolders() {
     SettingsManager.load()
       .then((s) => setSavedOptionDefaults(s.optionValues ?? {}))
       .catch(() => {});
+  }, []);
 
+  useEffect(() => {
+    if (!active) {
+      statusGateRef.current.cancel();
+      return;
+    }
+    refresh();
     window.addEventListener("focus", refresh);
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -68,10 +82,11 @@ export function useWatchFolders() {
 
     return () => {
       disposed = true;
+      statusGateRef.current.cancel();
       window.removeEventListener("focus", refresh);
       unlisten?.();
     };
-  }, [refresh]);
+  }, [active, refresh]);
 
   const onSaveError = useCallback(
     (e: unknown) => {
@@ -104,6 +119,7 @@ export function useWatchFolders() {
   );
 
   const addFolder = useCallback(async () => {
+    setError(null);
     const picked = await pickFolder(i18n.t("autoConvert.pickFolder"));
     if (!picked) return;
     try {
@@ -127,7 +143,9 @@ export function useWatchFolders() {
         primary?.family ?? "image",
         target,
       );
-      const recycleDefault = renameStatus ? !renameStatus.keep_original : Boolean(appSettings?.recycleOriginal);
+      const recycleDefault = renameStatus
+        ? !renameStatus.keep_original
+        : Boolean(appSettings?.recycleOriginal);
       await watchFoldersGateway.saveRule(
         {
           id: "",
@@ -184,12 +202,14 @@ export function useWatchFolders() {
   );
 
   const scanNow = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<boolean> => {
       try {
         await watchFoldersGateway.scanNow(id);
         setError(null);
+        return true;
       } catch (e) {
         onSaveError(e);
+        return false;
       }
     },
     [onSaveError],

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -12,13 +12,16 @@ import {
 import type { OptionSpecDto, OptionValue } from "../../application/converterTypes";
 import {
   draftKey,
+  liveDrafts,
   withValue,
   type DraftError,
   type OptionValues,
 } from "../../application/outputOptions.mjs";
 import {
+  applyIcoFit256,
   buildRuleOptions,
   folderBaseName,
+  icoNeedsFit256,
   optionValuesFromRule,
   primaryFamilyForTarget,
   writableTargetsByFamily,
@@ -29,9 +32,12 @@ import {
   type WatchFolderRuleDto,
   type WatchFolderRuleStatusDto,
 } from "../../application/watchFolders";
-import { OptionFields } from "../options/OptionFields";
+import { OptionFields, optionLabel } from "../options/OptionFields";
+
+const SLIDER_SAVE_DEBOUNCE_MS = 220;
 
 interface AutoConvertSectionProps {
+  open?: boolean;
   onOpenVideo: () => void;
   SectionTitle: React.FC<{ children: React.ReactNode }>;
   Row: React.FC<{
@@ -51,13 +57,14 @@ interface AutoConvertSectionProps {
 }
 
 export const AutoConvertSection: React.FC<AutoConvertSectionProps> = ({
+  open = true,
   onOpenVideo,
   SectionTitle,
   Row,
   Switch,
 }) => {
   const { t } = useTranslation();
-  const watch = useWatchFolders();
+  const watch = useWatchFolders(open);
   const groups = useMemo(
     () => writableTargetsByFamily(watch.capabilities),
     [watch.capabilities],
@@ -184,7 +191,7 @@ interface FolderRuleCardProps {
   onSave: (rule: WatchFolderRuleDto, convertExisting?: boolean) => Promise<void>;
   onRemove: (id: string) => void;
   onOpenFolder: (id: string) => void;
-  onScanNow: (id: string) => Promise<void>;
+  onScanNow: (id: string) => Promise<boolean>;
   onOpenVideo: () => void;
   Switch: AutoConvertSectionProps["Switch"];
 }
@@ -208,38 +215,102 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
   const [scanning, setScanning] = useState(false);
   const [localValues, setLocalValues] = useState<OptionValues | null>(null);
   const [drafts, setDrafts] = useState<ReadonlyMap<string, DraftError>>(new Map());
+  const draftsRef = useRef<ReadonlyMap<string, DraftError>>(drafts);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingOptionsRef = useRef<Record<string, OptionValue> | null>(null);
+  const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestRuleRef = useRef(item);
+  latestRuleRef.current = item;
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
 
   const name = folderBaseName(item.path);
   const primary = primaryFamilyForTarget(capabilities, item.target_format);
   const family = primary?.family ?? "image";
   const specs = primary?.descriptor.options ?? [];
+  const optionsPanelId = `watch-panel-${item.id}`;
 
-  const effectiveValues = useMemo(
-    () =>
-      localValues ??
-      optionValuesFromRule(specs, family, item.target_format, item.options, savedDefaults),
-    [localValues, specs, family, item.target_format, item.options, savedDefaults],
+  // Existing persisted rules render strictly from `item.options` + engine defaults
+  // (never `savedDefaults` from the main window) so UI and backend stay 1:1.
+  const persistedValues = useMemo(
+    () => optionValuesFromRule(specs, family, item.target_format, item.options),
+    [specs, family, item.target_format, item.options],
   );
+  const effectiveValues = localValues ?? persistedValues;
 
   const missingDimensions = useMemo(() => {
     const built = buildRuleOptions(specs, effectiveValues, family, item.target_format);
     return built.ok ? [] : built.missing;
   }, [specs, effectiveValues, family, item.target_format]);
 
-  const toPlainRule = (patch: Partial<WatchFolderRuleDto>): WatchFolderRuleDto => ({
-    id: item.id,
-    enabled: item.enabled,
-    path: item.path,
-    dir_id: item.dir_id ?? null,
-    target_format: item.target_format,
-    recycle_original: item.recycle_original,
-    overwrite: item.overwrite,
-    allow_large: item.allow_large,
-    options: item.options ?? {},
+  const showIcoFit256 = useMemo(
+    () => icoNeedsFit256(specs, effectiveValues, family, item.target_format),
+    [specs, effectiveValues, family, item.target_format],
+  );
+
+  const toPlainRule = (
+    patch: Partial<WatchFolderRuleDto>,
+    base: WatchFolderRuleStatusDto = item,
+  ): WatchFolderRuleDto => ({
+    id: base.id,
+    enabled: base.enabled,
+    path: base.path,
+    dir_id: base.dir_id ?? null,
+    target_format: base.target_format,
+    recycle_original: base.recycle_original,
+    overwrite: base.overwrite,
+    allow_large: base.allow_large,
+    options: base.options ?? {},
     ...patch,
   });
 
+  const flushPendingSave = (commit: boolean) => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const opts = pendingOptionsRef.current;
+    pendingOptionsRef.current = null;
+    if (commit && opts !== null) {
+      void onSaveRef.current(toPlainRule({ options: opts }, latestRuleRef.current));
+    }
+  };
+
+  useEffect(
+    () => () => {
+      flushPendingSave(true);
+      if (scanTimerRef.current !== null) {
+        clearTimeout(scanTimerRef.current);
+        scanTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  const scheduleSaveOptions = (options: Record<string, OptionValue>) => {
+    pendingOptionsRef.current = options;
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      const toSend = pendingOptionsRef.current;
+      pendingOptionsRef.current = null;
+      setLocalValues(null);
+      if (toSend !== null) {
+        void onSaveRef.current(toPlainRule({ options: toSend }, latestRuleRef.current));
+      }
+    }, SLIDER_SAVE_DEBOUNCE_MS);
+  };
+
+  const resetDrafts = () => {
+    const empty = new Map<string, DraftError>();
+    draftsRef.current = empty;
+    setDrafts(empty);
+  };
+
   const handleTargetChange = (nextTarget: string) => {
+    flushPendingSave(false);
     const nextPrimary = primaryFamilyForTarget(capabilities, nextTarget);
     const nextFamily = nextPrimary?.family ?? "image";
     const nextSpecs = nextPrimary?.descriptor.options ?? [];
@@ -252,7 +323,7 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
     );
     const built = buildRuleOptions(nextSpecs, seeded, nextFamily, nextTarget);
     setLocalValues(null);
-    setDrafts(new Map());
+    resetDrafts();
     void onSave(
       toPlainRule({
         target_format: nextTarget,
@@ -263,23 +334,49 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
 
   const handleOptionChange = (spec: OptionSpecDto, value: OptionValue) => {
     const nextValues = withValue(effectiveValues, spec, family, item.target_format, value);
+    const pruned = liveDrafts(
+      draftsRef.current,
+      [{ family, target: item.target_format, specs }],
+      nextValues,
+    );
+    if (pruned !== draftsRef.current) {
+      draftsRef.current = pruned;
+      setDrafts(pruned);
+    }
     const built = buildRuleOptions(specs, nextValues, family, item.target_format);
-    if (built.ok && drafts.size === 0) {
-      setLocalValues(null);
-      void onSave(toPlainRule({ options: built.options }));
+    if (built.ok && pruned.size === 0) {
+      if (spec.control === "slider") {
+        setLocalValues(nextValues);
+        scheduleSaveOptions(built.options);
+      } else {
+        flushPendingSave(false);
+        setLocalValues(null);
+        void onSave(toPlainRule({ options: built.options }));
+      }
     } else {
+      flushPendingSave(false);
       setLocalValues(nextValues);
     }
   };
 
   const handleDraftError = (spec: OptionSpecDto, draft: DraftError | null) => {
-    setDrafts((prev) => {
-      const next = new Map(prev);
-      const k = draftKey(family, item.target_format, spec);
-      if (draft) next.set(k, draft);
-      else next.delete(k);
-      return next;
-    });
+    const next = new Map(draftsRef.current);
+    const k = draftKey(family, item.target_format, spec);
+    if (draft) next.set(k, draft);
+    else next.delete(k);
+    draftsRef.current = next;
+    setDrafts(next);
+  };
+
+  const handleFitIco256 = () => {
+    flushPendingSave(false);
+    const nextValues = applyIcoFit256(specs, effectiveValues, family, item.target_format);
+    resetDrafts();
+    setLocalValues(null);
+    const built = buildRuleOptions(specs, nextValues, family, item.target_format);
+    if (built.ok) {
+      void onSave(toPlainRule({ options: built.options }));
+    }
   };
 
   const familyGroupLabel = (fam: string) =>
@@ -309,7 +406,7 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
   ) : (
     <span
       className="text-[11px] text-warning"
-      title={t("settings.notWatchedTitle")}
+      title={t("autoConvert.notWatchedTitle")}
     >
       {t("settings.notWatched")}
     </span>
@@ -367,13 +464,19 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
             id={`watch-enable-${item.id}`}
             checked={item.enabled}
             ariaLabel={t("autoConvert.toggleFolder", { name })}
-            onChange={(next) => void onSave(toPlainRule({ enabled: next }))}
+            onChange={(next) => {
+              flushPendingSave(true);
+              void onSave(toPlainRule({ enabled: next }));
+            }}
           />
           <button
             type="button"
             data-press="icon"
             className="zc-icon-btn !h-7 !w-7"
-            onClick={() => onRemove(item.id)}
+            onClick={() => {
+              flushPendingSave(false);
+              onRemove(item.id);
+            }}
             aria-label={t("autoConvert.removeFolder", { name })}
             title={t("autoConvert.removeFolder", { name })}
           >
@@ -424,11 +527,12 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
           <select
             id={`watch-orig-${item.id}`}
             value={item.recycle_original ? "recycle" : "keep"}
-            onChange={(e) =>
+            onChange={(e) => {
+              flushPendingSave(true);
               void onSave(
                 toPlainRule({ recycle_original: e.target.value === "recycle" }),
-              )
-            }
+              );
+            }}
             className="zc-field !h-8 text-[12px]"
           >
             <option value="keep">{t("autoConvert.keepOriginals")}</option>
@@ -440,6 +544,8 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
           type="button"
           data-press
           aria-expanded={expanded}
+          aria-controls={expanded ? optionsPanelId : undefined}
+          aria-label={`${t("autoConvert.optionsBtn")} · ${name}`}
           onClick={() => setExpanded((v) => !v)}
           className={`zc-btn zc-btn-sm zc-btn-secondary !h-8 shrink-0 text-[12px] ${
             expanded ? "border-border-strong bg-surface-3" : ""
@@ -450,8 +556,29 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
         </button>
       </div>
 
+      {item.target_format === "ico" && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-control border border-border-subtle bg-surface-3/40 px-2.5 py-1.5">
+          <span className="text-[11.5px] text-text-secondary">
+            {t("rail.icoLimit")}
+          </span>
+          {showIcoFit256 && (
+            <button
+              type="button"
+              data-press
+              onClick={handleFitIco256}
+              className="zc-btn zc-btn-sm zc-btn-secondary !h-6 !px-2 text-[11px]"
+            >
+              {t("rail.fitTo256")}
+            </button>
+          )}
+        </div>
+      )}
+
       {expanded && (
-        <div className="mt-3 space-y-3 border-t border-border-layout pt-3">
+        <div
+          id={optionsPanelId}
+          className="mt-3 space-y-3 border-t border-border-layout pt-3"
+        >
           {specs.length > 0 && (
             <div className="space-y-2.5">
               <OptionFields
@@ -467,9 +594,7 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
               {missingDimensions.length > 0 && (
                 <p className="text-[12px] text-warning" role="status">
                   {t("hint.missingOption", {
-                    label: t(`option.${missingDimensions[0].key}.label`, {
-                      defaultValue: missingDimensions[0].key,
-                    }),
+                    label: optionLabel(t, missingDimensions[0]),
                     min: missingDimensions[0].min ?? 1,
                     max: missingDimensions[0].max ?? 16384,
                   })}
@@ -483,9 +608,10 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
               <input
                 type="checkbox"
                 checked={item.overwrite}
-                onChange={(e) =>
-                  void onSave(toPlainRule({ overwrite: e.target.checked }))
-                }
+                onChange={(e) => {
+                  flushPendingSave(true);
+                  void onSave(toPlainRule({ overwrite: e.target.checked }));
+                }}
                 className="zc-check"
               />
               <span className="text-[12px] text-text-secondary">
@@ -496,9 +622,10 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
               <input
                 type="checkbox"
                 checked={item.allow_large}
-                onChange={(e) =>
-                  void onSave(toPlainRule({ allow_large: e.target.checked }))
-                }
+                onChange={(e) => {
+                  flushPendingSave(true);
+                  void onSave(toPlainRule({ allow_large: e.target.checked }));
+                }}
                 className="zc-check"
               />
               <span className="text-[12px] text-text-secondary">
@@ -512,10 +639,21 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
               type="button"
               data-press
               disabled={!active || scanning}
+              aria-label={`${t("autoConvert.scanNow")} · ${name}`}
               onClick={async () => {
                 setScanning(true);
-                await onScanNow(item.id);
-                setTimeout(() => setScanning(false), 900);
+                const ok = await onScanNow(item.id);
+                if (!ok) {
+                  setScanning(false);
+                  return;
+                }
+                if (scanTimerRef.current !== null) {
+                  clearTimeout(scanTimerRef.current);
+                }
+                scanTimerRef.current = setTimeout(() => {
+                  scanTimerRef.current = null;
+                  setScanning(false);
+                }, 900);
               }}
               className="zc-btn zc-btn-sm zc-btn-secondary text-[12px]"
             >

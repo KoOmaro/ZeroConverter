@@ -86,6 +86,28 @@ impl WatchStateStore {
         self.rules.remove(rule_id).is_some()
     }
 
+    /// Clears `Failed` and `SkippedLarge` stamps for `rule_id` while keeping
+    /// `Converted` stamps so kept originals do not duplicate on option edits
+    /// or manual rescans.
+    pub fn clear_non_converted(&mut self, rule_id: &str) -> bool {
+        let Some(map) = self.rules.get_mut(rule_id) else {
+            return false;
+        };
+        let before = map.len();
+        map.retain(|_, entry| entry.kind == StampKind::Converted);
+        map.len() != before
+    }
+
+    /// Clears only `SkippedLarge` stamps when `allow_large` is turned on.
+    pub fn clear_skipped_large(&mut self, rule_id: &str) -> bool {
+        let Some(map) = self.rules.get_mut(rule_id) else {
+            return false;
+        };
+        let before = map.len();
+        map.retain(|_, entry| entry.kind != StampKind::SkippedLarge);
+        map.len() != before
+    }
+
     pub fn retain_rules(&mut self, valid_ids: &[String]) {
         self.rules.retain(|id, _| valid_ids.contains(id));
     }
@@ -154,7 +176,9 @@ fn ledger() -> &'static Mutex<VecDeque<ProducedEntry>> {
 }
 
 fn norm_path(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\").to_lowercase()
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped.replace('/', "\\").to_lowercase()
 }
 
 /// Records a file ZeroConverter is about to commit (`staged` moving to `dest`)
@@ -165,6 +189,9 @@ pub fn record_self_produced(source_for_id: &Path, dest: &Path) {
         .or_else(|_| std::fs::metadata(dest))
         .ok()
         .map(|m| m.len());
+    if fid.is_none() && size.is_none() {
+        return;
+    }
     let now = Instant::now();
     let mut q = ledger().lock().unwrap_or_else(|e| e.into_inner());
     while q
@@ -201,8 +228,71 @@ pub fn is_self_produced(path: &Path, fid: Option<(u32, u64)>, size: u64) -> bool
                 return true;
             }
         }
-        e.path_key == key && e.size.is_none_or(|s| s == size)
+        e.path_key == key && e.size.is_some_and(|s| s == size)
     })
+}
+
+/// Computes a cloud-safe `SourceStamp` using the exact same Win32 `FILETIME`
+/// and `(vol, index)` representation as `settle::probe_file`, without hydrating
+/// OneDrive / iCloud dehydrated placeholders (`FILE_FLAG_OPEN_NO_RECALL`).
+#[cfg(windows)]
+pub fn safe_source_stamp(path: &Path) -> Option<SourceStamp> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_SYSTEM,
+        FILE_FLAG_OPEN_NO_RECALL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    const CLOUD_MASK: u32 = FILE_ATTRIBUTE_OFFLINE | 0x0004_0000 | 0x0040_0000;
+
+    let sym = std::fs::symlink_metadata(path).ok()?;
+    if sym.file_type().is_symlink() || sym.is_dir() || sym.len() == 0 {
+        return None;
+    }
+    if sym.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | CLOUD_MASK) != 0 {
+        return None;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL)
+        .open(path)
+        .ok()?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    if ok == 0 {
+        return None;
+    }
+    if info.dwFileAttributes
+        & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | CLOUD_MASK)
+        != 0
+    {
+        return None;
+    }
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    if size == 0 {
+        return None;
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    let mtime = (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+        | u64::from(info.ftLastWriteTime.dwLowDateTime);
+    stamp_from_open_file(&mut file, info.dwVolumeSerialNumber, index, size, mtime)
+}
+
+#[cfg(not(windows))]
+pub fn safe_source_stamp(path: &Path) -> Option<SourceStamp> {
+    let sym = std::fs::symlink_metadata(path).ok()?;
+    if sym.file_type().is_symlink() || !sym.is_file() || sym.len() == 0 {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mtime = sym
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    stamp_from_open_file(&mut file, 0, 0, sym.len(), mtime)
 }
 
 #[cfg(windows)]

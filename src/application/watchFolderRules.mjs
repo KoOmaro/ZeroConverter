@@ -7,15 +7,28 @@ import {
   missingRequiredSpecs,
   requestOptions,
   scopeKey,
+  withValue,
 } from "./outputOptions.mjs";
 
 const FAMILY_ORDER = ["image", "audio", "video"];
 
+const EXT_ALIASES = {
+  jpeg: "jpg",
+  jpe: "jpg",
+  jfif: "jpg",
+  tif: "tiff",
+  aif: "aiff",
+  aifc: "aiff",
+  m4b: "m4a",
+  m4v: "mp4",
+  qt: "mov",
+  oga: "ogg",
+};
+
 /**
  * Resolves the primary owning family for a writable target format id.
  * Prefers the family where `id` is both readable and writable (`mp4` -> `video`,
- * `mp3` -> `audio`), falling back to write-only targets (`pdf` -> `image`,
- * `gif` -> `video`).
+ * `mp3` -> `audio`), falling back to write-only targets (`pdf` -> `image`).
  */
 export function primaryFamilyForTarget(capabilities, target) {
   if (!capabilities?.families?.length || !target) return null;
@@ -45,7 +58,6 @@ export function writableTargetsByFamily(capabilities) {
     return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
   });
 
-  // Collect every writable id across all families, then assign each to its primary family.
   const allIds = [];
   for (const fam of orderedFamilies) {
     for (const desc of fam.descriptors) {
@@ -94,7 +106,7 @@ export function inferTargetFromFolderPath(folderPath, capabilities, preferred = 
   const dot = leaf.lastIndexOf(".");
   if (dot > 0 && dot < leaf.length - 1) {
     const rawExt = leaf.slice(dot + 1).toLowerCase();
-    const alias = rawExt === "jpeg" ? "jpg" : rawExt === "tif" ? "tiff" : rawExt;
+    const alias = EXT_ALIASES[rawExt] ?? rawExt;
     if (writable.has(alias)) return alias;
   }
   if (writable.has(preferred)) return preferred;
@@ -102,8 +114,10 @@ export function inferTargetFromFolderPath(folderPath, capabilities, preferred = 
 }
 
 /**
- * Projects a rule's flat `options` map into scoped `OptionValues` for `<OptionFields />`,
- * seeding any unset option from `savedDefaults` or the engine's own defaults.
+ * Projects a rule's flat `options` map into scoped `OptionValues` for `<OptionFields />`.
+ * Only pass `savedDefaults` when seeding a brand-new folder or switching targets;
+ * rendering an existing rule must omit `savedDefaults` so `rule.options` + engine
+ * defaults reflect what the backend actually runs.
  */
 export function optionValuesFromRule(specs, family, target, ruleOptions, savedDefaults = {}) {
   const out = {};
@@ -125,8 +139,7 @@ export function optionValuesFromRule(specs, family, target, ruleOptions, savedDe
 
 /**
  * Converts scoped `OptionValues` back into a flat `rule.options` object ready
- * to persist on `WatchFolderRule`, or reports missing required fields (e.g.
- * `resize_mode = "fit_box"` before dimensions are typed).
+ * to persist on `WatchFolderRule`, or reports missing required fields.
  */
 export function buildRuleOptions(specs, values, family, target) {
   const missing = missingRequiredSpecs([{ family, target, specs: specs ?? [] }], values);
@@ -137,4 +150,40 @@ export function buildRuleOptions(specs, values, family, target) {
     ok: true,
     options: requestOptions(specs ?? [], values, family, target),
   };
+}
+
+/**
+ * True when an `ICO` watch-folder rule does not yet constrain both dimensions
+ * within 256x256 (`fit_box` <= 256x256), meaning larger source images would fail
+ * ICO validation unless fitted.
+ */
+export function icoNeedsFit256(specs, values, family, target) {
+  if (String(target).toLowerCase() !== "ico") return false;
+  const built = buildRuleOptions(specs, values, family, target);
+  if (!built.ok) return true;
+  const { resize_mode: mode, resize_width: w, resize_height: h } = built.options;
+  return !(
+    mode === "fit_box" &&
+    typeof w === "number" &&
+    w >= 1 &&
+    w <= 256 &&
+    typeof h === "number" &&
+    h >= 1 &&
+    h <= 256
+  );
+}
+
+/** Applies `resize_mode = "fit_box"` with `256x256` to `values` for an `ICO` rule. */
+export function applyIcoFit256(specs, values, family, target) {
+  let next = values;
+  const patches = [
+    ["resize_mode", "fit_box"],
+    ["resize_width", 256],
+    ["resize_height", 256],
+  ];
+  for (const [key, val] of patches) {
+    const spec = (specs ?? []).find((s) => s.key === key);
+    if (spec) next = withValue(next, spec, family, target, val);
+  }
+  return next;
 }

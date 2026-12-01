@@ -13,37 +13,64 @@ use super::state::{file_index_id, stamp_from_open_file, SourceStamp};
 use crate::rename_convert::watch::{buffer_bytes, is_remote_root, keep_watching, WatchEnd};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Cancels a blocking `ReadDirectoryChangesW` call immediately when a watched
-/// folder is paused, removed, renamed, or when the application shuts down.
-/// Holding the inner mutex across `CancelIoEx` and clearing `None` before
-/// `CloseHandle` prevents any handle-reuse race.
-#[derive(Default)]
-pub struct WatcherCancel(Mutex<Option<isize>>);
+/// Sticky, race-free stop signal for a dedicated `ReadDirectoryChangesW` loop.
+/// Backed on Windows by a manual-reset kernel event (`CreateEventW`) paired with
+/// overlapped directory I/O (`WaitForMultipleObjects`), eliminating any window
+/// where `CancelIoEx` could miss a not-yet-issued IRP.
+pub struct WatcherCancel {
+    cancelled: AtomicBool,
+    #[cfg(windows)]
+    stop_event: isize,
+}
+
+impl Default for WatcherCancel {
+    fn default() -> Self {
+        #[cfg(windows)]
+        let stop_event = unsafe {
+            windows_sys::Win32::System::Threading::CreateEventW(
+                std::ptr::null(),
+                1, // bManualReset = TRUE (sticky once signaled)
+                0,
+                std::ptr::null(),
+            ) as isize
+        };
+        Self {
+            cancelled: AtomicBool::new(false),
+            #[cfg(windows)]
+            stop_event,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WatcherCancel {
+    fn drop(&mut self) {
+        if self.stop_event != 0 {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.stop_event as _);
+            }
+        }
+    }
+}
 
 impl WatcherCancel {
     pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
         #[cfg(windows)]
-        if let Some(raw) = *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
-            // SAFETY: `raw` is a live `CreateFileW` directory handle because the
-            // watcher thread clears `self.0` under this same mutex before `CloseHandle`.
+        if self.stop_event != 0 {
             unsafe {
-                let _ = windows_sys::Win32::System::IO::CancelIoEx(raw as _, std::ptr::null());
+                let _ = windows_sys::Win32::System::Threading::SetEvent(self.stop_event as _);
             }
         }
     }
 
-    #[cfg(windows)]
-    fn set(&self, raw: isize) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(raw);
-    }
-
-    #[cfg(windows)]
-    fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 }
 
@@ -52,8 +79,9 @@ const QUIET_DEBOUNCE: Duration = Duration::from_millis(300);
 /// Confirmation gap between Pass 1 and Pass 2 (handle closed in between so
 /// browser `:Zone.Identifier` ADS writes and Defender scans finish cleanly).
 const CONFIRM_GAP: Duration = Duration::from_millis(200);
-/// Maximum time a locked file with zero `(size, mtime)` progress stays pending.
-const MAX_STALL: Duration = Duration::from_secs(30);
+/// Maximum time a locked file with pre-allocated size (`CopyFileExW` over slow
+/// USB/NAS) stays polled before giving up.
+const MAX_STALL: Duration = Duration::from_secs(15 * 60);
 
 /// Transient names that must never be probed or converted.
 pub fn is_ignored_name(name: &str) -> bool {
@@ -85,16 +113,26 @@ fn has_active_download_companion(path: &Path) -> bool {
 
 #[derive(Debug)]
 pub enum RawWatchMsg {
+    SetRuleGen {
+        rule_id: String,
+        generation: u64,
+    },
     Arrival {
         rule_id: String,
+        generation: Option<u64>,
         path: PathBuf,
+        cold_start: bool,
+        delay: Option<Duration>,
     },
     Rescan {
         rule_id: String,
+        generation: Option<u64>,
         folder: PathBuf,
+        cold_start: bool,
     },
     WatchState {
         rule_id: String,
+        generation: u64,
         watching: bool,
         replaced_or_deleted: bool,
     },
@@ -109,6 +147,7 @@ pub struct SettledFile {
     pub rule_id: String,
     pub path: PathBuf,
     pub stamp: SourceStamp,
+    pub cold_start: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +172,7 @@ enum ProbeOutcome {
 struct PendingEntry {
     rule_id: String,
     path: PathBuf,
+    cold_start: bool,
     next_check: Instant,
     backoff: Duration,
     last_progress: (u64, u64),
@@ -144,12 +184,13 @@ struct PendingEntry {
 pub fn spawn_settle_coordinator(
     rx: mpsc::Receiver<RawWatchMsg>,
     on_settled: impl Fn(SettledFile) + Send + 'static,
-    on_watch_state: impl Fn(String, bool, bool) + Send + 'static,
+    on_watch_state: impl Fn(String, u64, bool, bool) + Send + 'static,
 ) {
     let _ = std::thread::Builder::new()
         .name("zc-watch-settle".into())
         .spawn(move || {
             let mut pending: HashMap<(String, String), PendingEntry> = HashMap::new();
+            let mut active_gen: HashMap<String, u64> = HashMap::new();
             loop {
                 let now = Instant::now();
                 let next_wake = pending.values().map(|p| p.next_check).min();
@@ -171,27 +212,85 @@ pub fn spawn_settle_coordinator(
                 if let Some(m) = msg {
                     match m {
                         RawWatchMsg::Stop => break,
+                        RawWatchMsg::SetRuleGen {
+                            rule_id,
+                            generation,
+                        } => {
+                            active_gen.insert(rule_id, generation);
+                        }
                         RawWatchMsg::DropRule { rule_id } => {
+                            active_gen.remove(&rule_id);
                             pending.retain(|(rid, _), _| rid != &rule_id);
                         }
                         RawWatchMsg::WatchState {
                             rule_id,
+                            generation,
                             watching,
                             replaced_or_deleted,
                         } => {
+                            if active_gen.get(&rule_id).is_some_and(|&g| g != generation) {
+                                continue;
+                            }
                             if !watching {
                                 pending.retain(|(rid, _), _| rid != &rule_id);
                             }
-                            on_watch_state(rule_id, watching, replaced_or_deleted);
+                            on_watch_state(rule_id, generation, watching, replaced_or_deleted);
                         }
-                        RawWatchMsg::Arrival { rule_id, path } => {
-                            queue_arrival(&mut pending, rule_id, path, Instant::now());
+                        RawWatchMsg::Arrival {
+                            rule_id,
+                            generation,
+                            path,
+                            cold_start,
+                            delay,
+                        } => {
+                            if let Some(gen) = generation {
+                                if active_gen.get(&rule_id).is_some_and(|&g| g != gen) {
+                                    continue;
+                                }
+                            }
+                            queue_arrival(
+                                &mut pending,
+                                rule_id,
+                                path,
+                                Instant::now(),
+                                cold_start,
+                                delay.unwrap_or(QUIET_DEBOUNCE),
+                            );
                         }
-                        RawWatchMsg::Rescan { rule_id, folder } => {
+                        RawWatchMsg::Rescan {
+                            rule_id,
+                            generation,
+                            folder,
+                            cold_start,
+                        } => {
+                            if let Some(gen) = generation {
+                                if active_gen.get(&rule_id).is_some_and(|&g| g != gen) {
+                                    continue;
+                                }
+                            }
                             if let Ok(entries) = std::fs::read_dir(&folder) {
                                 let t = Instant::now();
-                                for entry in entries.flatten().take(2_000) {
-                                    queue_arrival(&mut pending, rule_id.clone(), entry.path(), t);
+                                let mut queued = 0usize;
+                                for entry in entries.flatten() {
+                                    if queued >= 2_000 {
+                                        break;
+                                    }
+                                    let p = entry.path();
+                                    let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                                        continue;
+                                    };
+                                    if is_ignored_name(name) || p.is_dir() {
+                                        continue;
+                                    }
+                                    queued += 1;
+                                    queue_arrival(
+                                        &mut pending,
+                                        rule_id.clone(),
+                                        p,
+                                        t,
+                                        cold_start,
+                                        QUIET_DEBOUNCE,
+                                    );
                                 }
                             }
                         }
@@ -221,8 +320,6 @@ pub fn spawn_settle_coordinator(
                                 entry.backoff = Duration::from_millis(500);
                             } else if now.saturating_duration_since(entry.stall_since) >= MAX_STALL
                             {
-                                // Writer stalled >30s; when it eventually closes handle,
-                                // ReadDirectoryChangesW emits MODIFIED and re-queues it.
                                 continue;
                             } else {
                                 entry.backoff = (entry.backoff * 2).min(Duration::from_secs(2));
@@ -242,6 +339,7 @@ pub fn spawn_settle_coordinator(
                                         rule_id: entry.rule_id,
                                         path: entry.path,
                                         stamp,
+                                        cold_start: entry.cold_start,
                                     });
                                 }
                             }
@@ -263,6 +361,8 @@ fn queue_arrival(
     rule_id: String,
     path: PathBuf,
     now: Instant,
+    cold_start: bool,
+    initial_delay: Duration,
 ) {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return;
@@ -275,8 +375,10 @@ fn queue_arrival(
     match pending.get_mut(&key) {
         Some(existing) => {
             existing.path = path;
+            existing.cold_start &= cold_start;
             existing.pass1 = None;
-            existing.next_check = now + QUIET_DEBOUNCE;
+            existing.stall_since = now;
+            existing.next_check = now + initial_delay;
         }
         None => {
             pending.insert(
@@ -284,7 +386,8 @@ fn queue_arrival(
                 PendingEntry {
                     rule_id,
                     path,
-                    next_check: now + QUIET_DEBOUNCE,
+                    cold_start,
+                    next_check: now + initial_delay,
                     backoff: Duration::from_millis(150),
                     last_progress: (0, 0),
                     stall_since: now,
@@ -307,6 +410,7 @@ fn probe_candidate(path: &Path, compute_stamp: bool) -> ProbeOutcome {
 /// Spawns a dedicated resilient directory watcher thread for one rule.
 pub fn spawn_folder_watcher(
     rule_id: String,
+    generation: u64,
     folder: PathBuf,
     expected_dir_id: Option<(u32, u64)>,
     tx: Sender<RawWatchMsg>,
@@ -319,35 +423,43 @@ pub fn spawn_folder_watcher(
         .spawn(move || {
             keep_watching(
                 || {
+                    if cancel_thread.is_cancelled() || !still_wanted() {
+                        return WatchEnd::Dropped;
+                    }
                     // Verify directory identity if recorded: if the parent drive is
                     // online and the folder was deleted or replaced by a different
                     // directory at the same path, pause instead of ambushing it.
                     if platform::is_deleted_or_replaced(&folder, expected_dir_id) {
-                        let _ = tx.send(RawWatchMsg::WatchState {
-                            rule_id: rule_id.clone(),
-                            watching: false,
-                            replaced_or_deleted: true,
-                        });
+                        if !cancel_thread.is_cancelled() && still_wanted() {
+                            let _ = tx.send(RawWatchMsg::WatchState {
+                                rule_id: rule_id.clone(),
+                                generation,
+                                watching: false,
+                                replaced_or_deleted: true,
+                            });
+                        }
                         return WatchEnd::Dropped;
                     }
                     let end = platform::watch_single_folder(
                         &rule_id,
+                        generation,
                         &folder,
                         expected_dir_id,
                         &tx,
                         &still_wanted,
                         &cancel_thread,
                     );
-                    if end != WatchEnd::Dropped {
+                    if end != WatchEnd::Dropped && !cancel_thread.is_cancelled() && still_wanted() {
                         let _ = tx.send(RawWatchMsg::WatchState {
                             rule_id: rule_id.clone(),
+                            generation,
                             watching: false,
                             replaced_or_deleted: false,
                         });
                     }
                     end
                 },
-                &still_wanted,
+                || !cancel_thread.is_cancelled() && still_wanted(),
                 std::thread::sleep,
             );
         });
@@ -360,16 +472,23 @@ mod platform {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, GetFileInformationByHandle, ReadDirectoryChangesW, BY_HANDLE_FILE_INFORMATION,
         FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_RENAMED_NEW_NAME,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE,
         FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
-        FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_FILE_NAME,
-        FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES,
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+        FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, ResetEvent, WaitForMultipleObjects, INFINITE,
+    };
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
     const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
     const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
@@ -485,12 +604,16 @@ mod platform {
 
     pub fn watch_single_folder(
         rule_id: &str,
+        generation: u64,
         folder: &Path,
         expected_dir_id: Option<(u32, u64)>,
         tx: &Sender<RawWatchMsg>,
         still_wanted: &dyn Fn() -> bool,
         cancel: &WatcherCancel,
     ) -> WatchEnd {
+        if cancel.is_cancelled() || !still_wanted() {
+            return WatchEnd::Dropped;
+        }
         let root_str = folder.to_string_lossy().trim_end_matches('\\').to_string() + "\\";
         let handle = unsafe {
             CreateFileW(
@@ -499,22 +622,29 @@ mod platform {
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 std::ptr::null(),
                 OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
                 std::ptr::null_mut(),
             )
         };
         if handle == INVALID_HANDLE_VALUE {
             return WatchEnd::CouldNotOpen;
         }
-        cancel.set(handle as isize);
-        if !still_wanted() {
-            cancel.clear();
+        let io_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if io_event.is_null() {
             unsafe { CloseHandle(handle) };
+            return WatchEnd::CouldNotOpen;
+        }
+        if cancel.is_cancelled() || !still_wanted() {
+            unsafe {
+                CloseHandle(io_event);
+                CloseHandle(handle);
+            }
             return WatchEnd::Dropped;
         }
         let remote = is_remote_root(&root_str);
         let _ = tx.send(RawWatchMsg::WatchState {
             rule_id: rule_id.to_string(),
+            generation,
             watching: true,
             replaced_or_deleted: false,
         });
@@ -523,8 +653,17 @@ mod platform {
         let mut buf = vec![0u32; buffer_bytes(remote) / 4];
 
         loop {
+            if cancel.is_cancelled() || !still_wanted() {
+                end = WatchEnd::Dropped;
+                break;
+            }
+            unsafe {
+                let _ = ResetEvent(io_event);
+            }
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            overlapped.hEvent = io_event;
             let mut bytes = 0u32;
-            let ok = unsafe {
+            let issued = unsafe {
                 ReadDirectoryChangesW(
                     handle,
                     buf.as_mut_ptr().cast(),
@@ -534,37 +673,70 @@ mod platform {
                         | FILE_NOTIFY_CHANGE_LAST_WRITE
                         | FILE_NOTIFY_CHANGE_SIZE
                         | FILE_NOTIFY_CHANGE_ATTRIBUTES,
-                    &mut bytes,
                     std::ptr::null_mut(),
+                    &mut overlapped,
                     None,
                 )
             };
+            if issued == 0 && unsafe { GetLastError() } != ERROR_IO_PENDING {
+                if cancel.is_cancelled() || !still_wanted() {
+                    end = WatchEnd::Dropped;
+                }
+                break;
+            }
+            let wait_handles = [io_event, cancel.stop_event as _];
+            let waited = unsafe { WaitForMultipleObjects(2, wait_handles.as_ptr(), 0, INFINITE) };
+            if waited == WAIT_OBJECT_0 + 1 || cancel.is_cancelled() || !still_wanted() {
+                unsafe {
+                    let _ = CancelIoEx(handle, &overlapped);
+                    let mut dummy = 0u32;
+                    let _ = GetOverlappedResult(handle, &overlapped, &mut dummy, 1);
+                }
+                end = WatchEnd::Dropped;
+                break;
+            }
+            if waited != WAIT_OBJECT_0 {
+                unsafe {
+                    let _ = CancelIoEx(handle, &overlapped);
+                    let mut dummy = 0u32;
+                    let _ = GetOverlappedResult(handle, &overlapped, &mut dummy, 1);
+                }
+                break;
+            }
+            let ok = unsafe { GetOverlappedResult(handle, &overlapped, &mut bytes, 0) };
             if ok == 0 {
-                if !still_wanted() {
+                if cancel.is_cancelled() || !still_wanted() {
                     end = WatchEnd::Dropped;
                 }
                 break;
             }
             end = WatchEnd::Stopped;
-            if !still_wanted() {
+            if cancel.is_cancelled() || !still_wanted() {
                 end = WatchEnd::Dropped;
                 break;
             }
             if is_deleted_or_replaced(folder, expected_dir_id) {
-                cancel.clear();
-                unsafe { CloseHandle(handle) };
-                let _ = tx.send(RawWatchMsg::WatchState {
-                    rule_id: rule_id.to_string(),
-                    watching: false,
-                    replaced_or_deleted: true,
-                });
+                unsafe {
+                    CloseHandle(io_event);
+                    CloseHandle(handle);
+                }
+                if !cancel.is_cancelled() && still_wanted() {
+                    let _ = tx.send(RawWatchMsg::WatchState {
+                        rule_id: rule_id.to_string(),
+                        generation,
+                        watching: false,
+                        replaced_or_deleted: true,
+                    });
+                }
                 return WatchEnd::Dropped;
             }
             if bytes == 0 {
                 // Local burst overflow: rescan just this watch folder.
                 let _ = tx.send(RawWatchMsg::Rescan {
                     rule_id: rule_id.to_string(),
+                    generation: Some(generation),
                     folder: folder.to_path_buf(),
+                    cold_start: false,
                 });
                 continue;
             }
@@ -592,7 +764,10 @@ mod platform {
                 {
                     let _ = tx.send(RawWatchMsg::Arrival {
                         rule_id: rule_id.to_string(),
+                        generation: Some(generation),
                         path: folder.join(&rel),
+                        cold_start: false,
+                        delay: None,
                     });
                 }
                 if info.NextEntryOffset == 0 {
@@ -601,8 +776,10 @@ mod platform {
                 offset += info.NextEntryOffset as usize;
             }
         }
-        cancel.clear();
-        unsafe { CloseHandle(handle) };
+        unsafe {
+            CloseHandle(io_event);
+            CloseHandle(handle);
+        }
         end
     }
 }
@@ -618,6 +795,7 @@ mod platform {
     }
     pub fn watch_single_folder(
         _rule_id: &str,
+        _generation: u64,
         _folder: &Path,
         _expected_dir_id: Option<(u32, u64)>,
         _tx: &Sender<RawWatchMsg>,

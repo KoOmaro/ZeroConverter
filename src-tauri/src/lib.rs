@@ -80,7 +80,7 @@ pub fn run() {
             .into_iter()
             .map(|r| std::path::PathBuf::from(r.path))
             .collect();
-        crate::watch_folders::badge::remove_all_badges(paths.iter().map(|p| p.as_path()));
+        crate::watch_folders::badge::remove_all_badges(paths.iter().map(|p| p.as_path()), true);
         return;
     }
 

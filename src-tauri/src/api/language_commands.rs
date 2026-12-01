@@ -19,6 +19,10 @@ pub fn set_ui_language(app: AppHandle, language: String) -> Result<(), String> {
         crate::tray::refresh(&app);
         // Re-writes the menu entries in the new language (or removes them when off).
         crate::api::rename_commands::sync_context_menu(&app);
+        let wf = crate::watch_folders::state(&app);
+        std::thread::spawn(move || {
+            wf.refresh_badges();
+        });
     }
     Ok(())
 }

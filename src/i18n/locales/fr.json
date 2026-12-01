@@ -448,7 +448,24 @@
       "badgeTip": "ZeroConverter · Conversion automatique",
       "pausedDeleted": "Ce dossier a été déplacé ou supprimé ; la conversion automatique a été mise en pause.",
       "startedTitle": "{{name}} → {{format}} (auto)",
-      "startedBody": "Les fichiers compatibles ajoutés ici seront automatiquement convertis en {{format}}. Gérez ou mettez en pause dans Paramètres."
+      "startedBody": "Les fichiers compatibles ajoutés ici seront automatiquement convertis en {{format}}. Gérez ou mettez en pause dans Paramètres.",
+      "bangFoldersTitle": "La conversion automatique est réservée aux dossiers",
+      "bangFoldersBody": "! transforme un dossier en dossier de conversion automatique. {{name}} a retrouvé son nom ; retirez ! pour convertir ce fichier une seule fois.",
+      "bangFoldersOnly": "! transforme un dossier en dossier de conversion automatique.",
+      "folderCollisionBody": "Un dossier nommé {{name}} existe déjà ; ce dossier a donc gardé le nom {{current}}.",
+      "folderStillNamed": "Le dossier s'appelle toujours {{name}}.",
+      "folderNoFfmpeg": "En attente de FFmpeg : {{count}}. Téléchargez-le dans la fenêtre ouverte, puis cliquez sur Convertir les fichiers existants maintenant.",
+      "folderLarge": "Ignorés car supérieurs à 100 MB : {{count}}. Activez Convertir les fichiers de plus de 100 MB dans Paramètres pour les inclure.",
+      "folderStopped": "Arrêtés car la conversion automatique a été mise en pause ou se fermait : {{count}}.",
+      "icoTooLarge": "{{name}} mesure {{width}}×{{height}} px (ICO accepte jusqu'à {{max}}×{{max}} px ; choisissez Adapter à 256×256 dans Paramètres).",
+      "errChooseFolder": "Choisissez un dossier existant.",
+      "errDriveRoot": "Un lecteur entier ne peut pas être défini comme dossier à conversion automatique.",
+      "errSystemFolder": "Les dossiers système, d'application et de dépôt ne peuvent pas être convertis automatiquement.",
+      "errKnownFolder": "Créez ou choisissez un sous-dossier plutôt que de convertir tout votre dossier utilisateur, cloud, Bureau, Téléchargements ou Documents.",
+      "errUnsupportedFormat": "Format de sortie non pris en charge : {{format}}.",
+      "errRuleNotFound": "Règle de dossier introuvable.",
+      "errEnableFirst": "Activez d'abord la conversion automatique pour ce dossier.",
+      "errFolderMissing": "Ce dossier est introuvable sur le disque."
     }
   },
   "preflight": {
@@ -503,6 +520,7 @@
     "overwriteLabel": "Remplacer les fichiers de sortie existants",
     "allowLargeLabel": "Convertir les fichiers de plus de 100 MB",
     "scanNow": "Convertir les fichiers existants maintenant",
-    "scanStarted": "Analyse…"
+    "scanStarted": "Analyse…",
+    "notWatchedTitle": "Ce dossier ne peut pas être surveillé pour le moment : il se trouve peut-être sur un lecteur débranché ou inaccessible sur le réseau. ZeroConverter réessaie automatiquement."
   }
 }

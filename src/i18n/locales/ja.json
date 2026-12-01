@@ -430,7 +430,24 @@
       "badgeTip": "ZeroConverter · 自動変換",
       "pausedDeleted": "フォルダーが移動または削除されたため、自動変換を一時停止しました。",
       "startedTitle": "{{name}} → {{format}}（自動）",
-      "startedBody": "ここに追加された対応ファイルは自動的に {{format}} に変換されます。設定からいつでも変更・停止できます。"
+      "startedBody": "ここに追加された対応ファイルは自動的に {{format}} に変換されます。設定からいつでも変更・停止できます。",
+      "bangFoldersTitle": "自動変換はフォルダー専用です",
+      "bangFoldersBody": "! はフォルダーを自動変換フォルダーにする記号です。{{name}} の名前を元に戻しました。このファイルを1回だけ変換するには ! を外してください。",
+      "bangFoldersOnly": "! はフォルダーを自動変換フォルダーにする記号です。",
+      "folderCollisionBody": "{{name}} というフォルダーが既に存在するため、このフォルダー名は {{current}} のままになりました。",
+      "folderStillNamed": "フォルダー名は {{name}} のままです。",
+      "folderNoFfmpeg": "FFmpeg 待機中: {{count}}。開いたウィンドウでダウンロードしてから、「既存のファイルを今すぐ変換」をクリックしてください。",
+      "folderLarge": "100 MB を超えているためスキップ: {{count}}。対象に含めるには設定で「100 MB を超えるファイルも変換する」をオンにしてください。",
+      "folderStopped": "自動変換の一時停止または終了により中断: {{count}}。",
+      "icoTooLarge": "{{name}} は {{width}}×{{height}} px です（ICO は最大 {{max}}×{{max}} px です。設定で「256×256 に収める」を選択してください）。",
+      "errChooseFolder": "既存のフォルダーを選択してください。",
+      "errDriveRoot": "ドライブ全体を自動変換フォルダーに設定することはできません。",
+      "errSystemFolder": "システム、アプリ、リポジトリのフォルダーは自動変換できません。",
+      "errKnownFolder": "ユーザー、クラウド、デスクトップ、ダウンロード、ドキュメント全体ではなく、サブフォルダーを作成または選択してください。",
+      "errUnsupportedFormat": "未対応の出力形式です: {{format}}。",
+      "errRuleNotFound": "フォルダールールが見つかりません。",
+      "errEnableFirst": "先にこのフォルダーの自動変換を有効にしてください。",
+      "errFolderMissing": "このフォルダーはディスク上に見つかりませんでした。"
     }
   },
   "preflight": {
@@ -485,6 +502,7 @@
     "overwriteLabel": "既存の出力ファイルを上書きする",
     "allowLargeLabel": "100 MB を超えるファイルも変換する",
     "scanNow": "既存のファイルを今すぐ変換",
-    "scanStarted": "スキャン中…"
+    "scanStarted": "スキャン中…",
+    "notWatchedTitle": "現在このフォルダーを監視できません。取り外されたドライブ上にあるか、ネットワーク上で到達できない可能性があります。ZeroConverter は自動的に再試行を続けます。"
   }
 }

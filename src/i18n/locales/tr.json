@@ -439,7 +439,24 @@
       "badgeTip": "ZeroConverter · Otomatik dönüştürme",
       "pausedDeleted": "Bu klasör taşındığı veya silindiği için otomatik dönüştürme duraklatıldı.",
       "startedTitle": "{{name}} → {{format}} (otomatik)",
-      "startedBody": "Bu klasöre eklenen uyumlu dosyalar otomatik olarak {{format}} biçimine dönüştürülecek. Ayarlar'dan istediğin zaman değiştirebilir veya kapatabilirsin."
+      "startedBody": "Bu klasöre eklenen uyumlu dosyalar otomatik olarak {{format}} biçimine dönüştürülecek. Ayarlar'dan istediğiniz zaman yönetebilir veya duraklatabilirsiniz.",
+      "bangFoldersTitle": "Otomatik dönüştürme klasörler içindir",
+      "bangFoldersBody": "! işareti bir klasörü otomatik dönüştürme klasörü yapar. {{name}} eski adına döndü; tek seferlik dönüştürmek için ! işaretini kullanmayın.",
+      "bangFoldersOnly": "! işareti bir klasörü otomatik dönüştürme klasörü yapar.",
+      "folderCollisionBody": "{{name}} adında bir klasör zaten var; bu yüzden klasörün adı {{current}} olarak kaldı.",
+      "folderStillNamed": "Klasörün adı hâlâ {{name}}.",
+      "folderNoFfmpeg": "FFmpeg bekleyen: {{count}}. Açılan pencerede indirin, ardından Mevcut dosyaları şimdi dönüştür düğmesine tıklayın.",
+      "folderLarge": "100 MB sınırını aştığı için atlanan: {{count}}. Dahil etmek için Ayarlar'dan 100 MB üzerindeki dosyaları dönüştür seçeneğini açın.",
+      "folderStopped": "Otomatik dönüştürme duraklatıldığı veya uygulama kapandığı için durdurulan: {{count}}.",
+      "icoTooLarge": "{{name}} {{width}}×{{height}} px boyutunda (ICO en çok {{max}}×{{max}} px destekler; Ayarlar'dan 256×256 içine sığdır seçeneğini kullanın).",
+      "errChooseFolder": "Var olan bir klasör seçin.",
+      "errDriveRoot": "Bir sürücünün tamamı otomatik dönüştürme klasörü yapılamaz.",
+      "errSystemFolder": "Sistem, uygulama ve kod deposu klasörleri otomatik dönüştürülemez.",
+      "errKnownFolder": "Kullanıcı, bulut, Masaüstü, İndirilenler veya Belgeler klasörünün tamamı yerine bir alt klasör oluşturun veya seçin.",
+      "errUnsupportedFormat": "Desteklenmeyen çıktı biçimi: {{format}}.",
+      "errRuleNotFound": "Klasör kuralı bulunamadı.",
+      "errEnableFirst": "Önce bu klasörde otomatik dönüştürmeyi etkinleştirin.",
+      "errFolderMissing": "Bu klasör diskte bulunamadı."
     }
   },
   "preflight": {
@@ -487,13 +504,14 @@
     "toggleFolder": "{{name}} klasöründe otomatik dönüştürme",
     "removeFolder": "{{name}} klasörünü kaldır",
     "targetLabel": "Hedef biçim",
-    "originalsLabel": "Orijinal dosyalar",
-    "keepOriginals": "Orijinalleri koru",
+    "originalsLabel": "Özgün dosyalar",
+    "keepOriginals": "Özgün dosyaları koru",
     "recycleOriginals": "Geri Dönüşüm Kutusu'na taşı",
     "optionsBtn": "Seçenekler",
     "overwriteLabel": "Var olan çıktı dosyalarının üzerine yaz",
     "allowLargeLabel": "100 MB üzerindeki dosyaları dönüştür",
     "scanNow": "Mevcut dosyaları şimdi dönüştür",
-    "scanStarted": "Taranıyor…"
+    "scanStarted": "Taranıyor…",
+    "notWatchedTitle": "Bu klasör şu anda izlenemiyor: takılı olmayan bir sürücüde veya ağda erişilemeyen bir konumda olabilir. ZeroConverter otomatik olarak denemeyi sürdürür."
   }
 }

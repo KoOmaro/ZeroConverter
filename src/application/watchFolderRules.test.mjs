@@ -1,13 +1,54 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { draftKey, liveDrafts } from "./outputOptions.mjs";
 import {
+  applyIcoFit256,
   buildRuleOptions,
   folderBaseName,
+  icoNeedsFit256,
   inferTargetFromFolderPath,
   optionValuesFromRule,
   primaryFamilyForTarget,
   writableTargetsByFamily,
 } from "./watchFolderRules.mjs";
+
+const resizeSpecs = [
+  {
+    key: "resize_mode",
+    type: "string",
+    control: "choice",
+    values: ["none", "max_width", "max_height", "fit_box"],
+    default: "none",
+    scope: "family",
+    quick: false,
+  },
+  {
+    key: "resize_width",
+    type: "integer",
+    control: "number",
+    min: 1,
+    max: 16384,
+    presets: [],
+    default: null,
+    unit: "px",
+    scope: "family",
+    quick: false,
+    show_when: { key: "resize_mode", values: ["max_width", "fit_box"] },
+  },
+  {
+    key: "resize_height",
+    type: "integer",
+    control: "number",
+    min: 1,
+    max: 16384,
+    presets: [],
+    default: null,
+    unit: "px",
+    scope: "family",
+    quick: false,
+    show_when: { key: "resize_mode", values: ["max_height", "fit_box"] },
+  },
+];
 
 const sampleCapabilities = {
   families: [
@@ -20,30 +61,7 @@ const sampleCapabilities = {
           aliases: [],
           can_read: true,
           can_write: true,
-          options: [
-            {
-              key: "resize_mode",
-              type: "string",
-              control: "choice",
-              values: ["none", "fit_box"],
-              default: "none",
-              scope: "family",
-              quick: false,
-            },
-            {
-              key: "resize_width",
-              type: "integer",
-              control: "number",
-              min: 1,
-              max: 16384,
-              presets: [],
-              default: null,
-              unit: "px",
-              scope: "family",
-              quick: false,
-              show_when: { key: "resize_mode", values: ["fit_box"] },
-            },
-          ],
+          options: resizeSpecs,
         },
         {
           id: "webp",
@@ -53,6 +71,15 @@ const sampleCapabilities = {
           can_write: true,
           options: [
             {
+              key: "webp_mode",
+              type: "string",
+              control: "choice",
+              values: ["lossless", "lossy"],
+              default: "lossless",
+              scope: "format",
+              quick: true,
+            },
+            {
               key: "quality",
               type: "integer",
               control: "slider",
@@ -61,8 +88,18 @@ const sampleCapabilities = {
               default: 90,
               scope: "format",
               quick: true,
+              show_when: { key: "webp_mode", values: ["lossy"] },
             },
+            ...resizeSpecs,
           ],
+        },
+        {
+          id: "ico",
+          canonical_extension: "ico",
+          aliases: [],
+          can_read: true,
+          can_write: true,
+          options: resizeSpecs,
         },
         {
           id: "pdf",
@@ -70,7 +107,7 @@ const sampleCapabilities = {
           aliases: [],
           can_read: false,
           can_write: true,
-          options: [],
+          options: resizeSpecs,
         },
         {
           id: "mp4",
@@ -133,7 +170,7 @@ test("writableTargetsByFamily deduplicates shared formats under their primary fa
   assert.deepEqual(
     groups.map((g) => [g.family, g.formats.map((f) => f.id)]),
     [
-      ["image", ["png", "webp", "pdf"]],
+      ["image", ["png", "webp", "ico", "pdf"]],
       ["audio", ["mp3"]],
       ["video", ["mp4"]],
     ]
@@ -147,19 +184,45 @@ test("folderBaseName and inferTargetFromFolderPath handle Windows paths and form
   assert.equal(inferTargetFromFolderPath("C:\\Drops\\Podcast.MP3!", sampleCapabilities), "mp3");
 });
 
-test("optionValuesFromRule and buildRuleOptions roundtrip and guard required dimensions", () => {
-  const pngSpecs = sampleCapabilities.families[0].descriptors[0].options;
-  const values = optionValuesFromRule(pngSpecs, "image", "png", { resize_mode: "fit_box" });
-  const incomplete = buildRuleOptions(pngSpecs, values, "image", "png");
-  assert.equal(incomplete.ok, false);
+test("optionValuesFromRule without savedDefaults reflects exact persisted backend defaults", () => {
+  const webpSpecs = sampleCapabilities.families[0].descriptors[1].options;
+  const savedDefaults = {
+    "image:webp": { webp_mode: "lossy", quality: 45 },
+    image: { resize_mode: "max_width", resize_width: 512 },
+  };
+  // Explorer-created rule has empty options `{}` -> lossless & Original size
+  const displayed = optionValuesFromRule(webpSpecs, "image", "webp", {});
+  assert.equal(displayed["image:webp"].webp_mode, "lossless");
+  assert.equal(displayed.image.resize_mode, "none");
 
-  const validValues = optionValuesFromRule(pngSpecs, "image", "png", {
-    resize_mode: "fit_box",
-    resize_width: 1080,
-  });
-  const built = buildRuleOptions(pngSpecs, validValues, "image", "png");
+  // New folder seeding explicitly opts into savedDefaults
+  const seeded = optionValuesFromRule(webpSpecs, "image", "webp", {}, savedDefaults);
+  assert.equal(seeded["image:webp"].webp_mode, "lossy");
+  assert.equal(seeded["image:webp"].quality, 45);
+});
+
+test("liveDrafts clears hidden dimension errors when resize_mode returns to none", () => {
+  const pngSpecs = sampleCapabilities.families[0].descriptors[0].options;
+  const widthSpec = pngSpecs[1];
+  const drafts = new Map([
+    [draftKey("image", "png", widthSpec), { text: "99999", error: "range" }],
+  ]);
+  const noneValues = optionValuesFromRule(pngSpecs, "image", "png", { resize_mode: "none" });
+  const pruned = liveDrafts(drafts, [{ family: "image", target: "png", specs: pngSpecs }], noneValues);
+  assert.equal(pruned.size, 0);
+});
+
+test("icoNeedsFit256 and applyIcoFit256 detect and apply 256x256 bounds", () => {
+  const icoSpecs = sampleCapabilities.families[0].descriptors[2].options;
+  const initial = optionValuesFromRule(icoSpecs, "image", "ico", {});
+  assert.equal(icoNeedsFit256(icoSpecs, initial, "image", "ico"), true);
+  assert.equal(icoNeedsFit256(icoSpecs, initial, "image", "png"), false);
+
+  const fitted = applyIcoFit256(icoSpecs, initial, "image", "ico");
+  assert.equal(icoNeedsFit256(icoSpecs, fitted, "image", "ico"), false);
+  const built = buildRuleOptions(icoSpecs, fitted, "image", "ico");
   assert.deepEqual(built, {
     ok: true,
-    options: { resize_mode: "fit_box", resize_width: 1080 },
+    options: { resize_mode: "fit_box", resize_width: 256, resize_height: 256 },
   });
 });

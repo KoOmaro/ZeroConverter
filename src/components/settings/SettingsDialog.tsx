@@ -78,35 +78,38 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose, v
                   : "text-text-secondary hover:bg-surface-2/60 hover:text-text-primary"
               }`}
             >
-              <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
-              {t(labelKey)}
+              <Icon size={16} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />
+              <span className="truncate text-start">{t(labelKey)}</span>
             </button>
           ))}
         </nav>
 
-        <div className="relative min-h-0 overflow-y-auto px-8 pb-8 pt-6">
+        <div className="relative flex min-h-0 flex-col">
           <button
             type="button"
             onClick={onClose}
             data-press="icon"
-            className="zc-icon-btn absolute end-4 top-4"
+            className="zc-icon-btn absolute end-4 top-4 z-10 bg-surface-1/85 backdrop-blur-xs"
             aria-label={t("settings.close")}
           >
             <X size={16} strokeWidth={1.75} aria-hidden="true" />
           </button>
-          {section === "general" && <GeneralSection />}
-          {section === "autoConvert" && (
-            <AutoConvertSection
-              onOpenVideo={() => setSection("video")}
-              SectionTitle={SectionTitle}
-              Row={Row}
-              Switch={Switch}
-            />
-          )}
-          {section === "video" && <VideoSection />}
-          {section === "appearance" && <AppearanceSection />}
-          {section === "notifications" && <NotificationsSection />}
-          {section === "about" && <AboutSection version={version} />}
+          <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-6">
+            {section === "general" && <GeneralSection />}
+            {section === "autoConvert" && (
+              <AutoConvertSection
+                open={open}
+                onOpenVideo={() => setSection("video")}
+                SectionTitle={SectionTitle}
+                Row={Row}
+                Switch={Switch}
+              />
+            )}
+            {section === "video" && <VideoSection />}
+            {section === "appearance" && <AppearanceSection />}
+            {section === "notifications" && <NotificationsSection />}
+            {section === "about" && <AboutSection version={version} />}
+          </div>
         </div>
       </div>
     </dialog>

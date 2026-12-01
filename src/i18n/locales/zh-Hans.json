@@ -430,7 +430,24 @@
       "badgeTip": "ZeroConverter · 自动转换",
       "pausedDeleted": "该文件夹已被移动或删除，自动转换已暂停。",
       "startedTitle": "{{name}} → {{format}}（自动）",
-      "startedBody": "添加到此处的兼容文件将自动转换为 {{format}}。可随时在“设置”中管理或暂停。"
+      "startedBody": "添加到此处的兼容文件将自动转换为 {{format}}。可随时在“设置”中管理或暂停。",
+      "bangFoldersTitle": "自动转换仅适用于文件夹",
+      "bangFoldersBody": "! 用于将文件夹设为自动转换文件夹。已恢复 {{name}} 的原名；若只想单次转换此文件，请去掉 !。",
+      "bangFoldersOnly": "! 用于将文件夹设为自动转换文件夹。",
+      "folderCollisionBody": "名为 {{name}} 的文件夹已存在，因此此文件夹保留为 {{current}}。",
+      "folderStillNamed": "文件夹名称仍为 {{name}}。",
+      "folderNoFfmpeg": "等待 FFmpeg：{{count}}。请在打开的窗口中下载后点击“立即转换现有文件”。",
+      "folderLarge": "因超过 100 MB 已跳过：{{count}}。可在“设置”中开启“转换超过 100 MB 的文件”。",
+      "folderStopped": "因自动转换已暂停或正在退出而停止：{{count}}。",
+      "icoTooLarge": "{{name}} 为 {{width}}×{{height}} px（ICO 最大支持 {{max}}×{{max}} px；请在设置中选择缩放到 256×256）。",
+      "errChooseFolder": "请选择一个已存在的文件夹。",
+      "errDriveRoot": "不能将整个磁盘根目录设为自动转换文件夹。",
+      "errSystemFolder": "系统、应用程序和代码仓库文件夹不能用于自动转换。",
+      "errKnownFolder": "请新建或选择一个子文件夹，而不要直接转换整个用户目录、云盘、桌面、下载或文档文件夹。",
+      "errUnsupportedFormat": "不支持的输出格式：{{format}}。",
+      "errRuleNotFound": "未找到该文件夹规则。",
+      "errEnableFirst": "请先启用此文件夹的自动转换。",
+      "errFolderMissing": "在磁盘上未找到此文件夹。"
     }
   },
   "preflight": {
@@ -485,6 +502,7 @@
     "overwriteLabel": "覆盖已有的输出文件",
     "allowLargeLabel": "转换超过 100 MB 的文件",
     "scanNow": "立即转换现有文件",
-    "scanStarted": "扫描中…"
+    "scanStarted": "扫描中…",
+    "notWatchedTitle": "当前无法监控此文件夹：它可能位于未连接的驱动器上或网络不可达。ZeroConverter 会自动持续重试。"
   }
 }

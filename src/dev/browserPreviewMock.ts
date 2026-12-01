@@ -20,8 +20,8 @@ const imageDescriptors = [
 const audioDescriptors = [rw("wav"), rw("mp3"), rw("flac"), rw("ogg"), rw("aiff"), rw("opus"), viaFfmpeg("aac"), viaFfmpeg("m4a")];
 
 const videoDescriptors = [
-  rw("mp4"), rw("mkv"), rw("mov"), rw("webm"), ro("avi"),
-  wo("gif"), wo("wav"), wo("mp3"), wo("flac"), wo("ogg"), wo("aiff"), wo("opus"), wo("m4a"), wo("aac"),
+  viaFfmpeg("mp4"), viaFfmpeg("mkv"), viaFfmpeg("mov"), viaFfmpeg("webm"), ro("avi"),
+  woViaFfmpeg("gif"), wo("wav"), wo("mp3"), wo("flac"), wo("ogg"), wo("aiff"), wo("opus"), wo("m4a"), wo("aac"),
 ];
 
 // What the engine declares per target (see `conversion::options`); the real
@@ -220,6 +220,7 @@ export function installBrowserPreviewMock() {
         return {
           enabled: watchFoldersEnabled,
           folder_badges: watchFolderBadges,
+          ffmpeg_available: ffmpegInstalled,
           rules: watchFolderRules,
         };
       case "watch_folders_set_enabled":
@@ -237,7 +238,7 @@ export function installBrowserPreviewMock() {
           watching: Boolean(incoming.enabled) && watchFoldersEnabled,
           missing_paused: false,
           active_jobs: 0,
-          needs_ffmpeg: ["mp4", "mkv", "mov", "webm", "m4a", "aac"].includes(
+          needs_ffmpeg: ["mp4", "mkv", "mov", "webm", "gif", "m4a", "aac"].includes(
             String(incoming.target_format ?? ""),
           ),
         };

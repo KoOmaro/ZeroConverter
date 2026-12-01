@@ -290,18 +290,45 @@ pub fn output_limited(
 /// Deadline for quick questions to the FFmpeg binary itself.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 
+type VersionKey = (PathBuf, Option<std::time::SystemTime>, u64);
+
 /// First line of `ffmpeg -version`, e.g. `ffmpeg version n8.1.3-35-...`.
+/// Cached by `(path, mtime, size)` so repeated UI status polls do not spawn
+/// `ffmpeg.exe` child processes while conversions run.
 pub fn version_line(ff: &Ffmpeg) -> Option<String> {
+    static VERSION_CACHE: OnceLock<Mutex<HashMap<VersionKey, String>>> = OnceLock::new();
+    let meta = std::fs::metadata(&ff.ffmpeg).ok();
+    let key: VersionKey = (
+        ff.ffmpeg.clone(),
+        meta.as_ref().and_then(|m| m.modified().ok()),
+        meta.as_ref().map_or(0, |m| m.len()),
+    );
+    let cache = VERSION_CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return Some(hit);
+    }
     let mut cmd = command(&ff.ffmpeg);
     cmd.args(["-hide_banner", "-version"]);
     let out = output_limited(cmd, TOOL_TIMEOUT, 64 * 1024).ok()?;
-    out.status.success().then(|| {
+    let line = out.status.success().then(|| {
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .next()
             .unwrap_or_default()
             .to_string()
-    })
+    })?;
+    if !line.is_empty() {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, line.clone());
+    }
+    Some(line)
 }
 
 /// H.264 encoders worth trying, best first. All are available in LGPL builds;

@@ -448,7 +448,24 @@
       "badgeTip": "ZeroConverter · Conversão automática",
       "pausedDeleted": "Esta pasta foi movida ou excluída; a conversão automática foi pausada.",
       "startedTitle": "{{name}} → {{format}} (automático)",
-      "startedBody": "Arquivos compatíveis adicionados aqui serão convertidos automaticamente para {{format}}. Gerencie ou pause em Configurações."
+      "startedBody": "Arquivos compatíveis adicionados aqui serão convertidos automaticamente para {{format}}. Gerencie ou pause em Configurações.",
+      "bangFoldersTitle": "A conversão automática é para pastas",
+      "bangFoldersBody": "! transforma uma pasta em pasta de conversão automática. {{name}} voltou ao nome antigo; remova ! para converter este arquivo uma vez.",
+      "bangFoldersOnly": "! transforma uma pasta em pasta de conversão automática.",
+      "folderCollisionBody": "Já existe uma pasta chamada {{name}}, então esta pasta permaneceu com o nome {{current}}.",
+      "folderStillNamed": "A pasta ainda se chama {{name}}.",
+      "folderNoFfmpeg": "Aguardando FFmpeg: {{count}}. Baixe-o na janela que abriu e clique em Converter arquivos existentes agora.",
+      "folderLarge": "Ignorados por terem mais de 100 MB: {{count}}. Ative Converter arquivos acima de 100 MB em Configurações para incluí-los.",
+      "folderStopped": "Interrompidos porque a conversão automática foi pausada ou encerrada: {{count}}.",
+      "icoTooLarge": "{{name}} tem {{width}}×{{height}} px (ICO aceita até {{max}}×{{max}} px; escolha Ajustar a 256×256 em Configurações).",
+      "errChooseFolder": "Escolha uma pasta existente.",
+      "errDriveRoot": "Uma unidade inteira não pode ser definida como pasta de conversão automática.",
+      "errSystemFolder": "Pastas do sistema, de aplicativos e de repositórios não podem ser convertidas automaticamente.",
+      "errKnownFolder": "Crie ou escolha uma subpasta em vez de converter toda a sua pasta de usuário, nuvem, Área de Trabalho, Downloads ou Documentos.",
+      "errUnsupportedFormat": "Formato de saída não suportado: {{format}}.",
+      "errRuleNotFound": "Regra de pasta não encontrada.",
+      "errEnableFirst": "Ative primeiro a conversão automática nesta pasta.",
+      "errFolderMissing": "Esta pasta não foi encontrada no disco."
     }
   },
   "preflight": {
@@ -503,6 +520,7 @@
     "overwriteLabel": "Substituir arquivos de saída existentes",
     "allowLargeLabel": "Converter arquivos acima de 100 MB",
     "scanNow": "Converter arquivos existentes agora",
-    "scanStarted": "Verificando…"
+    "scanStarted": "Verificando…",
+    "notWatchedTitle": "Não é possível monitorar esta pasta agora: ela pode estar em uma unidade desconectada ou inacessível na rede. O ZeroConverter continua tentando automaticamente."
   }
 }

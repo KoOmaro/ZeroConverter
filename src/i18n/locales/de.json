@@ -439,7 +439,24 @@
       "badgeTip": "ZeroConverter · Automatische Konvertierung",
       "pausedDeleted": "Dieser Ordner wurde verschoben oder gelöscht; die automatische Konvertierung wurde pausiert.",
       "startedTitle": "{{name}} → {{format}} (automatisch)",
-      "startedBody": "Neue kompatible Dateien in diesem Ordner werden automatisch in {{format}} konvertiert. In den Einstellungen anpassbar."
+      "startedBody": "Neue kompatible Dateien in diesem Ordner werden automatisch in {{format}} konvertiert. In den Einstellungen anpassbar.",
+      "bangFoldersTitle": "Automatische Konvertierung gilt für Ordner",
+      "bangFoldersBody": "! macht einen Ordner zum Auto-Konvertierungsordner. {{name}} hat seinen alten Namen zurück; lass ! weg, um diese Datei einmalig zu konvertieren.",
+      "bangFoldersOnly": "! macht einen Ordner zum Auto-Konvertierungsordner.",
+      "folderCollisionBody": "Ein Ordner namens {{name}} existiert bereits, daher behielt dieser Ordner den Namen {{current}}.",
+      "folderStillNamed": "Der Ordner heißt weiterhin {{name}}.",
+      "folderNoFfmpeg": "Wartet auf FFmpeg: {{count}}. Lade es im geöffneten Fenster herunter und klicke dann auf Vorhandene Dateien jetzt konvertieren.",
+      "folderLarge": "Übersprungen, weil über 100 MB: {{count}}. Aktiviere in den Einstellungen Dateien über 100 MB konvertieren.",
+      "folderStopped": "Angehalten, weil die automatische Konvertierung pausiert oder beendet wurde: {{count}}.",
+      "icoTooLarge": "{{name}} ist {{width}}×{{height}} px groß (ICO unterstützt bis zu {{max}}×{{max}} px; wähle in den Einstellungen Auf 256×256 einpassen).",
+      "errChooseFolder": "Wähle einen vorhandenen Ordner.",
+      "errDriveRoot": "Ein ganzes Laufwerk kann nicht als Auto-Konvertierungsordner festgelegt werden.",
+      "errSystemFolder": "System-, Programm- und Repository-Ordner können nicht automatisch konvertiert werden.",
+      "errKnownFolder": "Erstelle oder wähle einen Unterordner, statt deinen gesamten Benutzer-, Cloud-, Desktop-, Downloads- oder Dokumente-Ordner zu konvertieren.",
+      "errUnsupportedFormat": "Nicht unterstütztes Ausgabeformat: {{format}}.",
+      "errRuleNotFound": "Ordnerregel nicht gefunden.",
+      "errEnableFirst": "Aktiviere zuerst die automatische Konvertierung für diesen Ordner.",
+      "errFolderMissing": "Dieser Ordner wurde auf dem Laufwerk nicht gefunden."
     }
   },
   "preflight": {
@@ -473,10 +490,10 @@
     "badgeTitle": "Ordnersymbol-Abzeichen",
     "badgeDesc": "Zeigt im Datei-Explorer ein kleines Format-Abzeichen auf aktiven Auto-Konvertierungsordnern an.",
     "explorerTipTitle": "Schnelleinrichtung im Datei-Explorer",
-    "explorerTipBody": "Benennen Sie einen Ordner in {{example}} um (oder erstellen Sie einen neuen Ordner mit {{bang}} am Ende). ZeroConverter stellt den sauberen Ordnernamen wieder her, markiert das Symbol und fügt ihn hier hinzu.",
+    "explorerTipBody": "Benenne einen Ordner in {{example}} um (oder erstelle einen neuen Ordner mit {{bang}} am Ende). ZeroConverter stellt den sauberen Ordnernamen wieder her, markiert das Symbol und fügt ihn hier hinzu.",
     "foldersTitle": "Überwachte Ordner",
     "emptyTitle": "Noch keine Auto-Konvertierungsordner",
-    "emptyBody": "Klicken Sie oben auf Ordner hinzufügen… oder benennen Sie im Datei-Explorer einen Ordner wie {{example}} um.",
+    "emptyBody": "Klicke oben auf Ordner hinzufügen… oder benenne im Datei-Explorer einen Ordner wie {{example}} um.",
     "statusWatching": "Aktiv",
     "statusConverting": "Konvertiert ({{active}})",
     "statusPaused": "Pausiert",
@@ -494,6 +511,7 @@
     "overwriteLabel": "Vorhandene Ausgabedateien überschreiben",
     "allowLargeLabel": "Dateien über 100 MB konvertieren",
     "scanNow": "Vorhandene Dateien jetzt konvertieren",
-    "scanStarted": "Wird geprüft…"
+    "scanStarted": "Wird geprüft…",
+    "notWatchedTitle": "Dieser Ordner kann gerade nicht überwacht werden: Er liegt möglicherweise auf einem getrennten Laufwerk oder ist im Netzwerk nicht erreichbar. ZeroConverter versucht es automatisch weiter."
   }
 }

@@ -24,6 +24,7 @@ export interface WatchFolderRuleStatusDto extends WatchFolderRuleDto {
 export interface WatchFoldersStatusDto {
   enabled: boolean;
   folder_badges: boolean;
+  ffmpeg_available: boolean;
   rules: WatchFolderRuleStatusDto[];
 }
 

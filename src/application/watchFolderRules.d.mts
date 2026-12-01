@@ -45,3 +45,17 @@ export function buildRuleOptions(
 ):
   | { ok: true; options: Record<string, OptionValue> }
   | { ok: false; missing: OptionSpecDto[] };
+
+export function icoNeedsFit256(
+  specs: OptionSpecDto[],
+  values: OptionValues,
+  family: string,
+  target: string
+): boolean;
+
+export function applyIcoFit256(
+  specs: OptionSpecDto[],
+  values: OptionValues,
+  family: string,
+  target: string
+): OptionValues;

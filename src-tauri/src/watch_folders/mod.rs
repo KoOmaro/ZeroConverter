@@ -11,29 +11,33 @@ pub mod settle;
 pub mod state;
 
 use crate::core::app_error::AppError;
+use crate::core::conversion::options::declared_only;
 use crate::core::conversion::pipeline::convert;
 use crate::core::conversion::registry::ConverterRegistry;
 use crate::core::conversion::traits::ExecContext;
-use crate::core::conversion::types::{large_input, AssetFamily, ConversionRequest, OutputFormat};
+use crate::core::conversion::types::{
+    find_descriptor, large_input, AssetFamily, ConversionRequest, OutputFormat,
+};
 use crate::core::sniff::{canonical_ext, same_format, sniff_file};
-use crate::i18n::{join_sentences, tr};
+use crate::i18n::{join_sentences, tr, tr_n};
 use crate::receipt::{Receipt, Tone};
 use crate::rename_convert::{
-    self, apply, folder_summary, needs_ffmpeg, queue, watch, FolderCounts, RenameConvert, Slots,
+    self, apply, needs_ffmpeg, queue, watch, FolderCounts, RenameConvert, Slots,
 };
 use crate::settings::WatchFolderRule;
 use settle::{RawWatchMsg, SettledFile};
 use state::{
-    file_index_id, is_self_produced, record_self_produced, stamp_from_open_file, SourceStamp,
+    file_index_id, is_self_produced, record_self_produced, safe_source_stamp, SourceStamp,
     StampKind, WatchStateStore,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
+use tokio_util::sync::CancellationToken;
 
 const MAX_QUEUED_WATCH_JOBS: usize = 2_000;
 const WORKER_IDLE: Duration = Duration::from_secs(30);
@@ -42,8 +46,19 @@ const BATCH_QUIET_GAP: Duration = Duration::from_millis(800);
 static HAS_WATCHED_PATHS: AtomicBool = AtomicBool::new(false);
 static WATCHED_PATH_KEYS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
 
-fn norm_path_key(raw: &str) -> String {
-    raw.trim_end_matches(['\\', '/'])
+fn strip_verbatim_str(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub(crate) fn norm_path_key(raw: &str) -> String {
+    strip_verbatim_str(raw)
+        .trim_end_matches(['\\', '/'])
         .replace('/', "\\")
         .to_lowercase()
 }
@@ -56,8 +71,9 @@ fn sync_watched_path_index(rules: &[WatchFolderRule]) {
 }
 
 /// Fast lock-free-when-empty check used by the drive rename watcher so plain
-/// Explorer renames (`A` → `B`) or deletions (`A` → `$Recycle.Bin`) of an
-/// already-watched folder reach `on_directory_renamed`.
+/// Explorer renames (`A` → `B`), ancestor renames (`ProjectA` → `ProjectB`),
+/// or deletions (`A` → `$Recycle.Bin`) of an already-watched folder reach
+/// `on_directory_renamed`.
 pub fn is_watched_path(path: &Path) -> bool {
     if !HAS_WATCHED_PATHS.load(Ordering::Relaxed) {
         return false;
@@ -66,10 +82,65 @@ pub fn is_watched_path(path: &Path) -> bool {
         return false;
     };
     let candidate = norm_path_key(&path.to_string_lossy());
+    if candidate.is_empty() {
+        return false;
+    }
+    let prefix = format!("{candidate}\\");
     cell.read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .any(|k| k == &candidate)
+        .any(|k| k == &candidate || k.starts_with(&prefix))
+}
+
+/// Resolves the primary owning family for an output format (`can_read && can_write`
+/// first, then write-only targets like `pdf`/`avif`). Prevents cross-family
+/// extraction targets (`VideoHandler` writing `.mp3`) from falsely marking an
+/// audio watch folder as requiring FFmpeg.
+pub fn primary_family_for_target(
+    registry: &ConverterRegistry,
+    target: &str,
+) -> Option<AssetFamily> {
+    let families = [AssetFamily::Image, AssetFamily::Audio, AssetFamily::Video];
+    for fam in &families {
+        if let Some(h) = registry.get_handler(fam) {
+            if find_descriptor(h.format_descriptors(), target)
+                .is_some_and(|d| d.can_read && d.can_write)
+            {
+                return Some(fam.clone());
+            }
+        }
+    }
+    for fam in &families {
+        if let Some(h) = registry.get_handler(fam) {
+            if find_descriptor(h.format_descriptors(), target).is_some_and(|d| d.can_write) {
+                return Some(fam.clone());
+            }
+        }
+    }
+    None
+}
+
+fn sanitize_rule_options(
+    registry: &ConverterRegistry,
+    target: &str,
+    options: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let Some(fam) = primary_family_for_target(registry, target) else {
+        return serde_json::Map::new();
+    };
+    let Some(handler) = registry.get_handler(&fam) else {
+        return serde_json::Map::new();
+    };
+    let specs = handler.output_options(target);
+    match declared_only(&serde_json::Value::Object(options.clone()), &specs) {
+        serde_json::Value::Object(mut clean) => {
+            for req_key in crate::core::conversion::options::REQUEST_KEYS {
+                clean.remove(*req_key);
+            }
+            clean
+        }
+        _ => serde_json::Map::new(),
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -86,17 +157,32 @@ pub struct WatchFolderRuleStatus {
 pub struct WatchFoldersStatus {
     pub enabled: bool,
     pub folder_badges: bool,
+    pub ffmpeg_available: bool,
     pub rules: Vec<WatchFolderRuleStatus>,
 }
 
-#[derive(Default)]
 struct LiveRule {
     generation: u64,
     watching_thread_gen: Option<u64>,
     cancel: Option<Arc<settle::WatcherCancel>>,
+    job_token: CancellationToken,
     watching: bool,
     missing_paused: bool,
     active_jobs: usize,
+}
+
+impl LiveRule {
+    fn new(parent_token: &CancellationToken) -> Self {
+        Self {
+            generation: 0,
+            watching_thread_gen: None,
+            cancel: None,
+            job_token: parent_token.child_token(),
+            watching: false,
+            missing_paused: false,
+            active_jobs: 0,
+        }
+    }
 }
 
 struct WatchBatch {
@@ -106,16 +192,31 @@ struct WatchBatch {
     counts: FolderCounts,
     large: usize,
     single_pair: Option<(String, String)>,
+    first_error: Option<String>,
     started_at: Instant,
     last_activity: Instant,
     flusher_running: bool,
 }
 
+struct ActiveJobGuard {
+    wf: Arc<WatchFolders>,
+    rule_id: String,
+    app: Option<AppHandle>,
+}
+
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        self.wf
+            .decrement_active_job(&self.rule_id, self.app.as_ref());
+    }
+}
+
 struct WatchTask {
-    rule: WatchFolderRule,
+    rule_id: String,
     path: PathBuf,
     stamp: SourceStamp,
     claim: rename_convert::Claim,
+    _job_guard: ActiveJobGuard,
 }
 
 struct OutputClaim {
@@ -138,6 +239,7 @@ pub struct WatchFolders {
     pub enabled: AtomicBool,
     pub folder_badges: AtomicBool,
     quitting: AtomicBool,
+    shutdown_token: Mutex<CancellationToken>,
     data_dir: Mutex<Option<PathBuf>>,
     rules: Mutex<Vec<WatchFolderRule>>,
     live: Mutex<HashMap<String, LiveRule>>,
@@ -158,6 +260,7 @@ impl WatchFolders {
             enabled: AtomicBool::new(true),
             folder_badges: AtomicBool::new(true),
             quitting: AtomicBool::new(false),
+            shutdown_token: Mutex::new(CancellationToken::new()),
             data_dir: Mutex::new(None),
             rules: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
@@ -168,6 +271,13 @@ impl WatchFolders {
             ffmpeg_slots: Slots::new(1),
             queue: queue::WorkQueue::new(workers, MAX_QUEUED_WATCH_JOBS, WORKER_IDLE),
         })
+    }
+
+    fn root_token(&self) -> CancellationToken {
+        self.shutdown_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Reserves a conflict-free output path across concurrent worker threads so
@@ -235,6 +345,13 @@ impl WatchFolders {
         *self.data_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
     }
 
+    fn data_dir_clone(&self) -> Option<PathBuf> {
+        self.data_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     fn state_file_path(&self) -> Option<PathBuf> {
         self.data_dir
             .lock()
@@ -251,21 +368,111 @@ impl WatchFolders {
             .map(|d| d.join("folder-icons"))
     }
 
+    /// Sanitizes rules loaded from `app-settings.json` on startup so tampered,
+    /// duplicate, or forbidden system paths can never be watched. Valid paths on
+    /// temporarily unplugged drives stay enabled and wait for reconnection.
+    fn sanitize_loaded_rules(
+        &self,
+        raw_rules: Vec<WatchFolderRule>,
+    ) -> (Vec<WatchFolderRule>, bool) {
+        let data_dir = self.data_dir_clone();
+        let mut dirty = false;
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut seen_paths: HashSet<String> = HashSet::new();
+        let mut seen_dir_ids: HashSet<(u32, u64)> = HashSet::new();
+        let mut out = Vec::with_capacity(raw_rules.len());
+
+        for mut rule in raw_rules {
+            let target = canonical_ext(&rule.target_format.trim().to_ascii_lowercase());
+            if target.is_empty() || !self.rename_convert.writable(&target) {
+                dirty = true;
+                continue;
+            }
+            if rule.target_format != target {
+                rule.target_format = target;
+                dirty = true;
+            }
+            let cleaned_opts =
+                sanitize_rule_options(&self.registry, &rule.target_format, &rule.options);
+            if cleaned_opts != rule.options {
+                rule.options = cleaned_opts;
+                dirty = true;
+            }
+
+            let raw_path = Path::new(rule.path.trim());
+            if !raw_path.is_absolute() || rule.path.trim().is_empty() {
+                dirty = true;
+                continue;
+            }
+
+            match validate_configured_watch_path(raw_path, data_dir.as_deref()) {
+                Ok(clean_path) => {
+                    let clean_str = clean_path.to_string_lossy().into_owned();
+                    if rule.path != clean_str {
+                        rule.path = clean_str;
+                        dirty = true;
+                    }
+                    if clean_path.is_dir() && rule.dir_id.is_none() {
+                        rule.dir_id = file_index_id(&clean_path);
+                        if rule.dir_id.is_some() {
+                            dirty = true;
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Forbidden path (e.g. hand-edited C:\Windows or AppData): drop it.
+                    dirty = true;
+                    continue;
+                }
+            }
+
+            let path_key = norm_path_key(&rule.path);
+            if path_key.is_empty() || !seen_paths.insert(path_key) {
+                dirty = true;
+                continue;
+            }
+            if let Some((vol, idx)) = rule.dir_id {
+                if vol != 0 && idx != 0 && !seen_dir_ids.insert((vol, idx)) {
+                    dirty = true;
+                    continue;
+                }
+            }
+
+            if rule.id.trim().is_empty() || !seen_ids.insert(rule.id.clone()) {
+                rule.id = uuid::Uuid::new_v4().simple().to_string();
+                seen_ids.insert(rule.id.clone());
+                dirty = true;
+            }
+
+            out.push(rule);
+        }
+
+        (out, dirty)
+    }
+
     pub fn start(self: &Arc<Self>, app: AppHandle) {
         let settings = crate::settings::load(&app);
         self.enabled
             .store(settings.auto_convert_folders, Ordering::Relaxed);
         self.folder_badges
             .store(settings.folder_badges, Ordering::Relaxed);
+
+        let (sanitized, dirty) = self.sanitize_loaded_rules(settings.watch_folders);
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
-            *rules = settings.watch_folders;
+            *rules = sanitized.clone();
             sync_watched_path_index(&rules);
             let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
-            self.store
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain_rules(&valid_ids);
+            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            store.retain_rules(&valid_ids);
+            if dirty {
+                if let Some(sf) = self.state_file_path() {
+                    store.save(&sf);
+                }
+            }
+        }
+        if dirty {
+            let _ = crate::settings::save(&app, |s| s.watch_folders = sanitized);
         }
 
         let (tx, rx) = std::sync::mpsc::channel::<RawWatchMsg>();
@@ -279,17 +486,25 @@ impl WatchFolders {
         settle::spawn_settle_coordinator(
             rx,
             move |settled| this_settled.on_file_settled(&app_settled, settled),
-            move |rule_id, watching, replaced_or_deleted| {
+            move |rule_id, generation, watching, replaced_or_deleted| {
                 this_state.on_watch_state_changed(
                     &app_state,
                     &rule_id,
+                    generation,
                     watching,
                     replaced_or_deleted,
                 )
             },
         );
 
-        self.reconcile_watchers_and_badges(Some(&app));
+        let this_init = Arc::clone(self);
+        let app_init = app;
+        let _ = std::thread::Builder::new()
+            .name("zc-watch-init".into())
+            .spawn(move || {
+                this_init.reconcile_watchers_and_badges(Some(&app_init));
+                emit_changed(&app_init);
+            });
     }
 
     pub fn has_rules(&self) -> bool {
@@ -320,14 +535,14 @@ impl WatchFolders {
         WatchFoldersStatus {
             enabled: self.enabled.load(Ordering::Relaxed),
             folder_badges: self.folder_badges.load(Ordering::Relaxed),
+            ffmpeg_available: crate::core::handlers::video::ffmpeg::locate().is_some(),
             rules: list,
         }
     }
 
-    fn target_may_need_ffmpeg(&self, target: &str) -> bool {
-        [AssetFamily::Video, AssetFamily::Audio]
-            .iter()
-            .any(|fam| self.registry.needs_ffmpeg(fam, target))
+    pub fn target_may_need_ffmpeg(&self, target: &str) -> bool {
+        primary_family_for_target(&self.registry, target)
+            .is_some_and(|fam| self.registry.needs_ffmpeg(&fam, target))
     }
 
     pub fn set_enabled(self: &Arc<Self>, app: &AppHandle, enabled: bool) -> Result<(), String> {
@@ -351,40 +566,107 @@ impl WatchFolders {
         res
     }
 
-    /// Creates or updates a watch-folder rule. When `convert_existing` is
-    /// `false` (Settings `+ Add folder`), pre-existing files in the folder are
-    /// baselined so adding an existing folder never recycles old files by
-    /// surprise. When `true` (Explorer `A.webp!`), existing compatible files
-    /// are queued right away.
+    /// Re-syncs Explorer `desktop.ini` badges (for example when the UI language
+    /// changes so hover `InfoTip` strings update in place).
+    pub fn refresh_badges(self: &Arc<Self>) {
+        let global_on =
+            self.enabled.load(Ordering::Relaxed) && !self.quitting.load(Ordering::Relaxed);
+        let badges_on = self.folder_badges.load(Ordering::Relaxed);
+        let Some(icons) = self.icon_dir_path() else {
+            return;
+        };
+        let tip_prefix = tr("autoConvert.badgeTip", &[]);
+        let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let paused_ids: HashSet<String> = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, l)| l.missing_paused)
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        for rule in rules {
+            let active = global_on && rule.enabled && !paused_ids.contains(&rule.id);
+            let badge_fmt = (active && badges_on).then_some(rule.target_format.as_str());
+            badge::sync_folder_badge(Path::new(&rule.path), &icons, badge_fmt, &tip_prefix);
+        }
+    }
+
+    fn validate_interactive_folder(&self, path: &Path) -> Result<PathBuf, String> {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(tr("autoConvert.errChooseFolder", &[]));
+        }
+        let data_dir = self.data_dir_clone();
+        validate_configured_watch_path(path, data_dir.as_deref())
+    }
+
+    /// Creates or updates a watch-folder rule from Settings or IPC.
+    /// When `convert_existing` is `false` (Settings `+ Add folder`), pre-existing
+    /// files in the folder are baselined with `safe_source_stamp` so adding an
+    /// existing folder never recycles old files by surprise.
     pub fn upsert_rule(
         self: &Arc<Self>,
         app: &AppHandle,
         mut rule: WatchFolderRule,
         convert_existing: bool,
     ) -> Result<WatchFolderRule, String> {
-        let canonical_dir = validate_watch_folder_path(Path::new(&rule.path))?;
+        let canonical_dir = self.validate_interactive_folder(Path::new(&rule.path))?;
         let target = canonical_ext(&rule.target_format.trim().to_ascii_lowercase());
-        if !self.rename_convert.writable(&target) {
-            return Err(format!("Unsupported output format: {}", rule.target_format));
+        if target.is_empty() || !self.rename_convert.writable(&target) {
+            return Err(tr(
+                "autoConvert.errUnsupportedFormat",
+                &[("format", &rule.target_format)],
+            ));
         }
         rule.path = canonical_dir.to_string_lossy().into_owned();
         rule.target_format = target;
         rule.dir_id = file_index_id(&canonical_dir);
+        rule.options = sanitize_rule_options(&self.registry, &rule.target_format, &rule.options);
 
-        let is_new;
+        let root_tok = self.root_token();
+        let mut is_new = false;
+        let mut restart_watcher;
+        let mut new_gen_to_send: Option<u64> = None;
+        let mut clear_all_stamps = false;
+        let mut clear_non_conv = false;
+        let mut clear_large = false;
+        let mut old_badge_to_strip: Option<PathBuf> = None;
+
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let pos = rules.iter().position(|r| {
-                (!rule.id.is_empty() && r.id == rule.id) || same_folder_path(&r.path, &rule.path)
+                (!rule.id.is_empty() && r.id == rule.id)
+                    || same_folder_path(&r.path, &rule.path)
+                    || (rule.dir_id.is_some_and(|(v, i)| v != 0 && i != 0)
+                        && r.dir_id == rule.dir_id)
             });
             match pos {
                 Some(idx) => {
-                    is_new = false;
-                    rule.id = rules[idx].id.clone();
+                    let prev = &rules[idx];
+                    rule.id = prev.id.clone();
+                    let path_changed = !same_folder_path(&prev.path, &rule.path);
+                    if path_changed {
+                        old_badge_to_strip = Some(PathBuf::from(&prev.path));
+                    }
+                    restart_watcher =
+                        path_changed || prev.dir_id != rule.dir_id || prev.enabled != rule.enabled;
+                    if path_changed || prev.target_format != rule.target_format || convert_existing
+                    {
+                        clear_all_stamps = true;
+                    } else {
+                        if prev.options != rule.options {
+                            clear_non_conv = true;
+                        }
+                        if !prev.allow_large && rule.allow_large {
+                            clear_large = true;
+                        }
+                    }
                     rules[idx] = rule.clone();
                 }
                 None => {
                     is_new = true;
+                    restart_watcher = true;
                     if rule.id.is_empty() {
                         rule.id = uuid::Uuid::new_v4().simple().to_string();
                     }
@@ -392,13 +674,59 @@ impl WatchFolders {
                 }
             }
             sync_watched_path_index(&rules);
-            // Clear any missing_paused flag when the user explicitly saves/updates.
+
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = live.entry(rule.id.clone()).or_default();
-            entry.missing_paused = false;
-            entry.generation = entry.generation.wrapping_add(1);
-            if let Some(prev_cancel) = entry.cancel.take() {
-                prev_cancel.cancel();
+            let entry = live
+                .entry(rule.id.clone())
+                .or_insert_with(|| LiveRule::new(&root_tok));
+            if entry.missing_paused {
+                entry.missing_paused = false;
+                restart_watcher = true;
+            }
+            if !rule.enabled {
+                entry.job_token.cancel();
+            } else if entry.job_token.is_cancelled() {
+                entry.job_token = root_tok.child_token();
+            }
+            if restart_watcher {
+                entry.generation = entry.generation.wrapping_add(1);
+                entry.watching_thread_gen = None;
+                new_gen_to_send = Some(entry.generation);
+                if let Some(prev_cancel) = entry.cancel.take() {
+                    prev_cancel.cancel();
+                }
+            }
+        }
+
+        if let (Some(gen), Some(tx)) = (new_gen_to_send, self.raw_tx.get()) {
+            let _ = tx.send(RawWatchMsg::SetRuleGen {
+                rule_id: rule.id.clone(),
+                generation: gen,
+            });
+        }
+        if let Some(old_folder) = old_badge_to_strip {
+            if old_folder.is_dir() {
+                let _ = badge::remove_desktop_ini(&old_folder, false);
+            }
+        }
+
+        if clear_all_stamps || clear_non_conv || clear_large {
+            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let mut dirty_store = false;
+            if clear_all_stamps {
+                dirty_store |= store.remove_rule(&rule.id);
+            } else {
+                if clear_non_conv {
+                    dirty_store |= store.clear_non_converted(&rule.id);
+                }
+                if clear_large {
+                    dirty_store |= store.clear_skipped_large(&rule.id);
+                }
+            }
+            if dirty_store {
+                if let Some(sf) = self.state_file_path() {
+                    store.save(&sf);
+                }
             }
         }
 
@@ -416,11 +744,115 @@ impl WatchFolders {
             if let Some(tx) = self.raw_tx.get() {
                 let _ = tx.send(RawWatchMsg::Rescan {
                     rule_id: rule.id.clone(),
+                    generation: None,
                     folder: canonical_dir,
+                    cold_start: true,
                 });
             }
         }
         saved.map(|()| rule)
+    }
+
+    /// Upserts a watch-folder rule from an Explorer `!` gesture (`A.webp!`,
+    /// `A` → `A.png!`, `Inbox` → `Photos.webp!`), preserving any pre-existing
+    /// `overwrite`, `allow_large`, and non-conflicting encoder options on that
+    /// folder in a single atomic save.
+    pub fn upsert_from_explorer(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        renamed_from: Option<&Path>,
+        folder: &Path,
+        target_format: &str,
+        recycle_original: bool,
+        max_size: Option<u32>,
+    ) -> Result<WatchFolderRule, String> {
+        // First relocate any descendant watched subfolders if `renamed_from` was
+        // an ancestor directory whose own name also changed (`OldBox` -> `NewBox.webp!`).
+        if let Some(old_dir) = renamed_from {
+            if !same_folder_path(&old_dir.to_string_lossy(), &folder.to_string_lossy()) {
+                self.relocate_descendants_only(old_dir, folder);
+            }
+        }
+
+        let existing = {
+            let dir_id = file_index_id(folder);
+            let folder_str = folder.to_string_lossy();
+            let old_str = renamed_from.map(|p| p.to_string_lossy().into_owned());
+            let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
+            rules
+                .iter()
+                .find(|r| {
+                    same_folder_path(&r.path, &folder_str)
+                        || old_str
+                            .as_deref()
+                            .is_some_and(|o| same_folder_path(&r.path, o))
+                        || (dir_id.is_some_and(|(v, i)| v != 0 && i != 0) && r.dir_id == dir_id)
+                })
+                .cloned()
+        };
+
+        let mut options = existing
+            .as_ref()
+            .map(|r| r.options.clone())
+            .unwrap_or_default();
+        if let Some(px) = max_size {
+            options.insert("resize_mode".into(), "fit_box".into());
+            options.insert("resize_width".into(), px.into());
+            options.insert("resize_height".into(), px.into());
+        }
+
+        let rule = WatchFolderRule {
+            id: existing.as_ref().map_or_else(String::new, |r| r.id.clone()),
+            enabled: true,
+            path: folder.to_string_lossy().into_owned(),
+            dir_id: None,
+            target_format: target_format.to_string(),
+            recycle_original,
+            overwrite: existing.as_ref().is_some_and(|r| r.overwrite),
+            allow_large: existing.as_ref().is_some_and(|r| r.allow_large),
+            options,
+        };
+        self.upsert_rule(app, rule, true)
+    }
+
+    fn relocate_descendants_only(&self, old_dir: &Path, new_dir: &Path) {
+        let root_tok = self.root_token();
+        let mut gen_updates = Vec::new();
+        {
+            let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            let mut any = false;
+            for rule in rules.iter_mut() {
+                if same_folder_path(&rule.path, &old_dir.to_string_lossy()) {
+                    continue;
+                }
+                if let Some(next_path) = relocate_under_renamed_dir(&rule.path, old_dir, new_dir) {
+                    any = true;
+                    rule.path = next_path.to_string_lossy().into_owned();
+                    rule.dir_id = file_index_id(&next_path);
+                    let entry = live
+                        .entry(rule.id.clone())
+                        .or_insert_with(|| LiveRule::new(&root_tok));
+                    entry.generation = entry.generation.wrapping_add(1);
+                    entry.watching_thread_gen = None;
+                    if let Some(prev_cancel) = entry.cancel.take() {
+                        prev_cancel.cancel();
+                    }
+                    gen_updates.push((rule.id.clone(), entry.generation));
+                }
+            }
+            if any {
+                sync_watched_path_index(&rules);
+            }
+        }
+        if let Some(tx) = self.raw_tx.get() {
+            for (rule_id, generation) in gen_updates {
+                let _ = tx.send(RawWatchMsg::SetRuleGen {
+                    rule_id,
+                    generation,
+                });
+            }
+        }
     }
 
     pub fn remove_rule(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<(), String> {
@@ -437,6 +869,7 @@ impl WatchFolders {
             .unwrap_or_else(|e| e.into_inner())
             .remove(id)
         {
+            prev.job_token.cancel();
             if let Some(cancel) = prev.cancel {
                 cancel.cancel();
             }
@@ -455,7 +888,7 @@ impl WatchFolders {
             }
         }
         if let Some(folder) = removed_path {
-            let _ = badge::remove_desktop_ini(&folder);
+            let _ = badge::remove_desktop_ini(&folder, false);
         }
         let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let saved = crate::settings::save(app, |s| s.watch_folders = snapshot);
@@ -465,63 +898,119 @@ impl WatchFolders {
     }
 
     /// Triggers an immediate scan of existing files inside `rule_id`.
+    /// Clears `Failed` and `SkippedLarge` stamps so retried files convert, while
+    /// preserving `Converted` stamps when `overwrite` is off and the target file
+    /// still sits in the folder (preventing duplicate `(2)` outputs).
     pub fn scan_rule_now(&self, rule_id: &str) -> Result<(), String> {
-        let folder = {
+        let (folder, target_format, overwrite) = {
             let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let r = rules
                 .iter()
                 .find(|r| r.id == rule_id)
-                .ok_or_else(|| "Folder rule not found.".to_string())?;
+                .ok_or_else(|| tr("autoConvert.errRuleNotFound", &[]))?;
             if !r.enabled || !self.enabled.load(Ordering::Relaxed) {
-                return Err("Enable auto-convert on this folder first.".into());
+                return Err(tr("autoConvert.errEnableFirst", &[]));
             }
-            PathBuf::from(&r.path)
+            (PathBuf::from(&r.path), r.target_format.clone(), r.overwrite)
         };
+        if !folder.is_dir() {
+            return Err(tr("autoConvert.errFolderMissing", &[]));
+        }
         {
             let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            store.remove_rule(rule_id);
-            if let Some(sf) = self.state_file_path() {
-                store.save(&sf);
+            let dirty = if overwrite {
+                store.remove_rule(rule_id)
+            } else {
+                let mut changed = store.clear_non_converted(rule_id);
+                if let Some(map) = store.rules.get_mut(rule_id) {
+                    let before = map.len();
+                    map.retain(|file_key, _| {
+                        let out = folder.join(file_key).with_extension(&target_format);
+                        out.is_file()
+                    });
+                    changed |= map.len() != before;
+                }
+                changed
+            };
+            if dirty {
+                if let Some(sf) = self.state_file_path() {
+                    store.save(&sf);
+                }
             }
         }
         if let Some(tx) = self.raw_tx.get() {
             let _ = tx.send(RawWatchMsg::Rescan {
                 rule_id: rule_id.to_string(),
+                generation: None,
                 folder,
+                cold_start: true,
             });
         }
         Ok(())
     }
 
-    /// Updates a watched folder's stored path when the user renames it in
-    /// Explorer (or pauses it if moved into `$Recycle.Bin` / skipped paths).
+    /// Updates watched folders' stored paths when the user renames the folder
+    /// or one of its ancestor directories in Explorer (or pauses and strips
+    /// badges if moved into `$Recycle.Bin` or a forbidden system path).
     pub fn on_directory_renamed(self: &Arc<Self>, app: &AppHandle, old: &Path, new: &Path) {
-        let old_str = old.to_string_lossy();
-        let new_str = new.to_string_lossy();
-        let moved_to_trash = watch::skipped(&new_str);
+        let new_lower = new
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        let in_recycle_bin = new_lower.contains("\\$recycle.bin\\");
+        let data_dir = self.data_dir_clone();
+        let root_tok = self.root_token();
 
         let mut changed = false;
         let mut paused_title: Option<String> = None;
+        let mut badges_to_strip: Vec<PathBuf> = Vec::new();
+        let mut gen_updates: Vec<(String, u64)> = Vec::new();
+        let mut drop_rules: Vec<String> = Vec::new();
+
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             for rule in rules.iter_mut() {
-                if same_folder_path(&rule.path, &old_str) {
-                    changed = true;
-                    let entry = live.entry(rule.id.clone()).or_default();
-                    entry.generation = entry.generation.wrapping_add(1);
-                    entry.watching_thread_gen = None;
-                    if let Some(prev_cancel) = entry.cancel.take() {
-                        prev_cancel.cancel();
+                let Some(next_path) = relocate_under_renamed_dir(&rule.path, old, new) else {
+                    continue;
+                };
+                changed = true;
+                let prev_display = folder_display_name(Path::new(&rule.path));
+                let entry = live
+                    .entry(rule.id.clone())
+                    .or_insert_with(|| LiveRule::new(&root_tok));
+                entry.generation = entry.generation.wrapping_add(1);
+                entry.watching_thread_gen = None;
+                if let Some(prev_cancel) = entry.cancel.take() {
+                    prev_cancel.cancel();
+                }
+                gen_updates.push((rule.id.clone(), entry.generation));
+
+                let validated = if in_recycle_bin {
+                    Err(String::new())
+                } else {
+                    validate_configured_watch_path(&next_path, data_dir.as_deref())
+                };
+
+                match validated {
+                    Ok(canon_next) => {
+                        rule.path = canon_next.to_string_lossy().into_owned();
+                        rule.dir_id = file_index_id(&canon_next);
                     }
-                    if moved_to_trash {
+                    Err(_) => {
+                        badges_to_strip.push(next_path.clone());
+                        if !in_recycle_bin {
+                            rule.path = next_path.to_string_lossy().into_owned();
+                            rule.dir_id = None;
+                        }
                         rule.enabled = false;
                         entry.missing_paused = true;
                         entry.watching = false;
-                        paused_title = Some(folder_display_name(old));
-                    } else {
-                        rule.path = new_str.clone().into_owned();
-                        rule.dir_id = file_index_id(new);
+                        entry.job_token.cancel();
+                        drop_rules.push(rule.id.clone());
+                        if paused_title.is_none() {
+                            paused_title = Some(prev_display);
+                        }
                     }
                 }
             }
@@ -532,9 +1021,27 @@ impl WatchFolders {
         if !changed {
             return;
         }
+        if let Some(tx) = self.raw_tx.get() {
+            for (rule_id, generation) in gen_updates {
+                let _ = tx.send(RawWatchMsg::SetRuleGen {
+                    rule_id,
+                    generation,
+                });
+            }
+            for rule_id in drop_rules {
+                let _ = tx.send(RawWatchMsg::DropRule { rule_id });
+            }
+        }
+        for p in badges_to_strip {
+            if p.is_dir() {
+                let _ = badge::remove_desktop_ini(&p, false);
+            }
+        }
+
         let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let _ = crate::settings::save(app, |s| s.watch_folders = snapshot);
         self.reconcile_watchers_and_badges(Some(app));
+        crate::tray::refresh(app);
         emit_changed(app);
 
         if let Some(name) = paused_title {
@@ -553,8 +1060,11 @@ impl WatchFolders {
         let Ok(entries) = std::fs::read_dir(folder) else {
             return;
         };
-        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        for entry in entries.flatten().take(2_000) {
+        let mut stamped: Vec<(String, SourceStamp)> = Vec::new();
+        for entry in entries.flatten() {
+            if stamped.len() >= 2_000 {
+                break;
+            }
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
@@ -562,9 +1072,16 @@ impl WatchFolders {
             if settle::is_ignored_name(name) {
                 continue;
             }
-            if let Some(stamp) = quick_stamp(&path) {
-                store.record(rule_id, name.to_lowercase(), stamp, StampKind::Converted);
+            if let Some(stamp) = safe_source_stamp(&path) {
+                stamped.push((name.to_lowercase(), stamp));
             }
+        }
+        if stamped.is_empty() {
+            return;
+        }
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, stamp) in stamped {
+            store.record(rule_id, key, stamp, StampKind::Converted);
         }
         if let Some(sf) = self.state_file_path() {
             store.save(&sf);
@@ -578,74 +1095,108 @@ impl WatchFolders {
         let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let icon_dir = self.icon_dir_path();
         let tip_prefix = tr("autoConvert.badgeTip", &[]);
+        let root_tok = self.root_token();
 
-        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
-        live.retain(|id, st| {
-            let keep = valid_ids.contains(id);
-            if !keep {
-                if let Some(cancel) = st.cancel.take() {
-                    cancel.cancel();
-                }
-            }
-            keep
-        });
+        let mut badge_ops: Vec<(PathBuf, Option<String>)> = Vec::with_capacity(rules.len());
+        let mut gen_updates: Vec<(String, u64)> = Vec::new();
 
-        for rule in &rules {
-            let folder = PathBuf::from(&rule.path);
-            let st = live.entry(rule.id.clone()).or_default();
-            let should_watch = global_on && rule.enabled && !st.missing_paused;
-
-            if let Some(ref icons) = icon_dir {
-                let badge_fmt = (should_watch && badges_on).then_some(rule.target_format.as_str());
-                badge::sync_folder_badge(&folder, icons, badge_fmt, &tip_prefix);
-            }
-
-            if !should_watch {
-                st.watching = false;
-                st.watching_thread_gen = None;
-                st.generation = st.generation.wrapping_add(1);
-                if let Some(cancel) = st.cancel.take() {
-                    cancel.cancel();
-                }
-                continue;
-            }
-
-            if st.watching_thread_gen == Some(st.generation) {
-                continue;
-            }
-            if let Some(prev_cancel) = st.cancel.take() {
-                prev_cancel.cancel();
-            }
-
-            if let Some(tx) = self.raw_tx.get().cloned() {
-                let gen = st.generation;
-                st.watching_thread_gen = Some(gen);
-                let this = Arc::clone(self);
-                let rid = rule.id.clone();
-                let rid_check = rule.id.clone();
-                let dir_id = rule.dir_id;
-                let cancel = settle::spawn_folder_watcher(rid, folder, dir_id, tx, move || {
-                    if this.quitting.load(Ordering::Relaxed)
-                        || !this.enabled.load(Ordering::Relaxed)
-                    {
-                        return false;
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
+            live.retain(|id, st| {
+                let keep = valid_ids.contains(id);
+                if !keep {
+                    st.job_token.cancel();
+                    if let Some(cancel) = st.cancel.take() {
+                        cancel.cancel();
                     }
-                    let mut live = this.live.lock().unwrap_or_else(|e| e.into_inner());
-                    let keep = live
-                        .get(&rid_check)
-                        .is_some_and(|l| l.generation == gen && !l.missing_paused);
-                    if !keep {
-                        if let Some(l) = live.get_mut(&rid_check) {
-                            if l.watching_thread_gen == Some(gen) {
-                                l.watching_thread_gen = None;
-                                l.watching = false;
-                            }
+                }
+                keep
+            });
+
+            for rule in &rules {
+                let folder = PathBuf::from(&rule.path);
+                let st = live
+                    .entry(rule.id.clone())
+                    .or_insert_with(|| LiveRule::new(&root_tok));
+                let should_watch = global_on && rule.enabled && !st.missing_paused;
+
+                let badge_fmt = (should_watch && badges_on).then(|| rule.target_format.clone());
+                badge_ops.push((folder.clone(), badge_fmt));
+
+                if !should_watch {
+                    st.job_token.cancel();
+                    if st.watching || st.watching_thread_gen.is_some() || st.cancel.is_some() {
+                        st.watching = false;
+                        st.watching_thread_gen = None;
+                        st.generation = st.generation.wrapping_add(1);
+                        gen_updates.push((rule.id.clone(), st.generation));
+                        if let Some(cancel) = st.cancel.take() {
+                            cancel.cancel();
                         }
                     }
-                    keep
+                    continue;
+                }
+
+                if st.job_token.is_cancelled() {
+                    st.job_token = root_tok.child_token();
+                }
+
+                if st.watching_thread_gen == Some(st.generation) {
+                    continue;
+                }
+                if let Some(prev_cancel) = st.cancel.take() {
+                    prev_cancel.cancel();
+                }
+
+                if let Some(tx) = self.raw_tx.get().cloned() {
+                    let gen = st.generation;
+                    st.watching_thread_gen = Some(gen);
+                    gen_updates.push((rule.id.clone(), gen));
+                    let this = Arc::clone(self);
+                    let rid = rule.id.clone();
+                    let rid_check = rule.id.clone();
+                    let dir_id = rule.dir_id;
+                    let cancel =
+                        settle::spawn_folder_watcher(rid, gen, folder, dir_id, tx, move || {
+                            if this.quitting.load(Ordering::Relaxed)
+                                || !this.enabled.load(Ordering::Relaxed)
+                            {
+                                return false;
+                            }
+                            let mut live = this.live.lock().unwrap_or_else(|e| e.into_inner());
+                            let keep = live
+                                .get(&rid_check)
+                                .is_some_and(|l| l.generation == gen && !l.missing_paused);
+                            if !keep {
+                                if let Some(l) = live.get_mut(&rid_check) {
+                                    if l.watching_thread_gen == Some(gen) {
+                                        l.watching_thread_gen = None;
+                                        l.watching = false;
+                                    }
+                                }
+                            }
+                            keep
+                        });
+                    st.cancel = Some(cancel);
+                }
+            }
+        }
+
+        if let Some(tx) = self.raw_tx.get() {
+            for (rule_id, generation) in gen_updates {
+                let _ = tx.send(RawWatchMsg::SetRuleGen {
+                    rule_id,
+                    generation,
                 });
-                st.cancel = Some(cancel);
+            }
+        }
+
+        // Sync badges AFTER releasing `self.live` so icon rendering and shell
+        // notifications never block IPC status reads or watcher heartbeats.
+        if let Some(ref icons) = icon_dir {
+            for (folder, badge_fmt) in badge_ops {
+                badge::sync_folder_badge(&folder, icons, badge_fmt.as_deref(), &tip_prefix);
             }
         }
     }
@@ -654,29 +1205,50 @@ impl WatchFolders {
         self: &Arc<Self>,
         app: &AppHandle,
         rule_id: &str,
+        generation: u64,
         watching: bool,
         replaced_or_deleted: bool,
     ) {
         let mut auto_paused_name: Option<String> = None;
+        let mut new_gen: Option<u64> = None;
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(st) = live.get_mut(rule_id) {
-                st.watching = watching;
-                if replaced_or_deleted {
-                    st.missing_paused = true;
-                    st.watching_thread_gen = None;
-                    st.generation = st.generation.wrapping_add(1);
-                    if let Some(r) = rules.iter_mut().find(|r| r.id == rule_id) {
-                        r.enabled = false;
-                        auto_paused_name = Some(folder_display_name(Path::new(&r.path)));
-                    }
+            let Some(st) = live.get_mut(rule_id) else {
+                return;
+            };
+            if st.generation != generation {
+                return;
+            }
+            st.watching = watching;
+            if replaced_or_deleted {
+                st.missing_paused = true;
+                st.watching_thread_gen = None;
+                st.generation = st.generation.wrapping_add(1);
+                new_gen = Some(st.generation);
+                st.job_token.cancel();
+                if let Some(cancel) = st.cancel.take() {
+                    cancel.cancel();
+                }
+                if let Some(r) = rules.iter_mut().find(|r| r.id == rule_id) {
+                    r.enabled = false;
+                    auto_paused_name = Some(folder_display_name(Path::new(&r.path)));
                 }
             }
+        }
+        if let (Some(gen), Some(tx)) = (new_gen, self.raw_tx.get()) {
+            let _ = tx.send(RawWatchMsg::SetRuleGen {
+                rule_id: rule_id.to_string(),
+                generation: gen,
+            });
+            let _ = tx.send(RawWatchMsg::DropRule {
+                rule_id: rule_id.to_string(),
+            });
         }
         if auto_paused_name.is_some() {
             let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let _ = crate::settings::save(app, |s| s.watch_folders = snapshot);
+            crate::tray::refresh(app);
         }
         emit_changed(app);
         if let Some(name) = auto_paused_name {
@@ -717,6 +1289,12 @@ impl WatchFolders {
             return;
         };
         let file_key = file_name.to_lowercase();
+        let input_ext = settled
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(canonical_ext)
+            .unwrap_or_default();
 
         // Already processed this exact file stamp?
         let had_stamp = {
@@ -736,15 +1314,12 @@ impl WatchFolders {
                 // Non-media files (`.txt`, `.zip`) are ignored silently. A file
                 // whose extension claims a routable format for `rule.target_format`
                 // but failed sniffing is damaged: record once and report in batch.
-                let ext = settled
-                    .path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| canonical_ext(&e.to_ascii_lowercase()))
-                    .unwrap_or_default();
-                if !ext.is_empty()
-                    && !same_format(&ext, &rule.target_format)
-                    && self.rename_convert.can_route(&ext, &rule.target_format)
+                let mp4_to_m4a_ext = input_ext == "mp4" && rule.target_format == "m4a";
+                if !input_ext.is_empty()
+                    && (mp4_to_m4a_ext || !same_format(&input_ext, &rule.target_format))
+                    && self
+                        .rename_convert
+                        .can_route(&input_ext, &rule.target_format)
                 {
                     self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::Failed);
                     self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
@@ -753,24 +1328,32 @@ impl WatchFolders {
             }
         };
 
-        if same_format(content, &rule.target_format)
+        let mp4_to_m4a = content == "mp4" && input_ext == "mp4" && rule.target_format == "m4a";
+        if (!mp4_to_m4a && same_format(content, &rule.target_format))
             || !self.rename_convert.can_route(content, &rule.target_format)
         {
             return;
         }
 
-        // Stateless cold-start fallback: if watch-state.json had no entry for
-        // this kept original and `<stem>.<target>` already sits next to it with
-        // an equal-or-newer mtime, seed its stamp instead of making `(2)`.
-        if !had_stamp && !rule.recycle_original && !rule.overwrite {
+        // Stateless cold-start fallback (initial scan / manual rescan only): if
+        // watch-state.json had no entry for this kept original and a distinct
+        // `<stem>.<target>` already sits next to it with an equal-or-newer mtime,
+        // seed its stamp instead of making `(2)`. Never run on live Explorer drops
+        // (which preserve older backup `mtime`s).
+        if settled.cold_start && !had_stamp && !rule.recycle_original && !rule.overwrite {
             let candidate = settled.path.with_extension(&rule.target_format);
-            if let (Ok(in_m), Ok(out_m)) = (
-                std::fs::metadata(&settled.path).and_then(|m| m.modified()),
-                std::fs::metadata(&candidate).and_then(|m| m.modified()),
+            if !same_folder_path(
+                &candidate.to_string_lossy(),
+                &settled.path.to_string_lossy(),
             ) {
-                if out_m >= in_m {
-                    self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::Converted);
-                    return;
+                if let (Ok(in_m), Ok(out_m)) = (
+                    std::fs::metadata(&settled.path).and_then(|m| m.modified()),
+                    std::fs::metadata(&candidate).and_then(|m| m.modified()),
+                ) {
+                    if out_m >= in_m {
+                        self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::Converted);
+                        return;
+                    }
                 }
             }
         }
@@ -782,38 +1365,91 @@ impl WatchFolders {
         }
 
         let Some(claim) = self.rename_convert.claim(&settled.path) else {
+            // An earlier conversion on this path is still finishing (e.g. rapid
+            // second `Ctrl+S`): re-queue with a short delay instead of dropping.
+            if let Some(tx) = self.raw_tx.get() {
+                let _ = tx.send(RawWatchMsg::Arrival {
+                    rule_id: rule.id,
+                    generation: None,
+                    path: settled.path,
+                    cold_start: false,
+                    delay: Some(Duration::from_millis(450)),
+                });
+            }
             return;
         };
 
+        let root_tok = self.root_token();
         {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.entry(rule.id.clone()).or_default().active_jobs += 1;
+            let entry = live
+                .entry(rule.id.clone())
+                .or_insert_with(|| LiveRule::new(&root_tok));
+            if entry.missing_paused {
+                return;
+            }
+            entry.active_jobs += 1;
         }
         emit_changed(app);
 
+        let guard = ActiveJobGuard {
+            wf: Arc::clone(self),
+            rule_id: rule.id.clone(),
+            app: Some(app.clone()),
+        };
         let task = WatchTask {
-            rule,
+            rule_id: rule.id,
             path: settled.path,
             stamp: settled.stamp,
             claim,
+            _job_guard: guard,
         };
         let run: queue::Run<WatchTask> = {
             let (this, app) = (Arc::clone(self), app.clone());
             Arc::new(move |t| this.execute_watch_task(Some(&app), t))
         };
-        if let Err(rejected) = self.queue.push(task, &run, &queue::spawn_thread) {
-            self.decrement_active_job(&rejected.rule.id, Some(app));
+        let _ = self.queue.push(task, &run, &queue::spawn_thread);
+    }
+
+    fn live_rule_and_token(&self, rule_id: &str) -> Option<(WatchFolderRule, CancellationToken)> {
+        let rule = {
+            let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
+            rules
+                .iter()
+                .find(|r| r.id == rule_id && r.enabled)
+                .cloned()?
+        };
+        let root_tok = self.root_token();
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let st = live
+            .entry(rule.id.clone())
+            .or_insert_with(|| LiveRule::new(&root_tok));
+        if st.missing_paused {
+            return None;
         }
+        if st.job_token.is_cancelled() && !root_tok.is_cancelled() {
+            st.job_token = root_tok.child_token();
+        }
+        Some((rule, st.job_token.child_token()))
     }
 
     fn execute_watch_task(self: &Arc<Self>, app: Option<&AppHandle>, task: WatchTask) {
         let WatchTask {
-            rule,
+            rule_id,
             path,
             stamp,
             claim,
+            _job_guard,
         } = task;
         let _claim = claim;
+
+        if self.quitting.load(Ordering::Relaxed) || !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some((rule, job_token)) = self.live_rule_and_token(&rule_id) else {
+            return;
+        };
+
         let file_name = path
             .file_name()
             .unwrap_or_default()
@@ -821,19 +1457,74 @@ impl WatchFolders {
             .into_owned();
         let file_key = file_name.to_lowercase();
 
-        let stop =
-            || self.quitting.load(Ordering::Relaxed) || !self.enabled.load(Ordering::Relaxed);
-        let _slot = self.rename_convert.slots.take(stop);
-        if stop() {
-            self.decrement_active_job(&rule.id, app);
+        // Re-verify source stamp before acquiring slots: if the file was modified
+        // or replaced while queued, re-queue through `on_file_settled` so size and
+        // format checks run against the new bytes.
+        let Some(pre_stamp) = safe_source_stamp(&path) else {
+            return;
+        };
+        if pre_stamp != stamp {
+            if let Some(tx) = self.raw_tx.get() {
+                let _ = tx.send(RawWatchMsg::Arrival {
+                    rule_id,
+                    generation: None,
+                    path,
+                    cold_start: false,
+                    delay: Some(Duration::from_millis(300)),
+                });
+            }
             return;
         }
 
-        let res = self.convert_single(&rule, &path, &stop);
+        let Some(pre_content) = sniff_file(&path) else {
+            return;
+        };
+        let pre_source = self.rename_convert.canonical(pre_content);
+        let pre_family = self.registry.resolve_family(&pre_source);
+        let uses_ffmpeg = pre_family == AssetFamily::Video
+            || self.registry.needs_ffmpeg(&pre_family, &rule.target_format);
+
+        let stop = || {
+            self.quitting.load(Ordering::Relaxed)
+                || !self.enabled.load(Ordering::Relaxed)
+                || job_token.is_cancelled()
+        };
+
+        // Acquire `ffmpeg_slots(1)` BEFORE `rename_convert.slots` so queued videos
+        // never starve concurrent image/audio conversions or Explorer F2 renames.
+        let _ff_slot = uses_ffmpeg.then(|| self.ffmpeg_slots.take(stop));
+        if stop() {
+            if let Some(app) = app {
+                self.record_batch_event(app, &rule, |b| b.counts.stopped += 1);
+            }
+            return;
+        }
+        let _slot = self.rename_convert.slots.take(stop);
+        if stop() {
+            if let Some(app) = app {
+                self.record_batch_event(app, &rule, |b| b.counts.stopped += 1);
+            }
+            return;
+        }
+
+        // Refresh live rule once more after waiting on worker slots so toggling
+        // `recycle_original` / `overwrite` mid-burst takes immediate effect.
+        let Some((live_rule, active_token)) = self.live_rule_and_token(&rule_id) else {
+            return;
+        };
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.convert_single(&live_rule, &path, stamp, active_token)
+        }))
+        .unwrap_or_else(|_| {
+            Err(AppError::Internal(
+                "Unexpected decoder error while converting file".into(),
+            ))
+        });
+
         match res {
-            Ok((out_path, recycled)) => {
-                if !rule.recycle_original || !recycled {
-                    self.record_stamp(&rule.id, file_key, stamp, StampKind::Converted);
+            Ok(Some((out_path, recycled))) => {
+                if !live_rule.recycle_original || !recycled {
+                    self.record_stamp(&live_rule.id, file_key, stamp, StampKind::Converted);
                 }
                 let out_name = out_path
                     .file_name()
@@ -841,9 +1532,9 @@ impl WatchFolders {
                     .to_string_lossy()
                     .into_owned();
                 if let Some(app) = app {
-                    self.record_batch_event(app, &rule, |b| {
+                    self.record_batch_event(app, &live_rule, |b| {
                         b.counts.done += 1;
-                        if rule.recycle_original && !recycled {
+                        if live_rule.recycle_original && !recycled {
                             b.counts.not_binned += 1;
                         }
                         if b.counts.done == 1 {
@@ -854,71 +1545,142 @@ impl WatchFolders {
                     });
                 }
             }
-            Err(AppError::Cancelled) => {}
+            Ok(None) => {
+                // File changed while waiting on slots; re-queue cleanly.
+                if let Some(tx) = self.raw_tx.get() {
+                    let _ = tx.send(RawWatchMsg::Arrival {
+                        rule_id: live_rule.id,
+                        generation: None,
+                        path,
+                        cold_start: false,
+                        delay: Some(Duration::from_millis(300)),
+                    });
+                }
+            }
+            Err(AppError::Cancelled) => {
+                if let Some(app) = app {
+                    self.record_batch_event(app, &live_rule, |b| b.counts.stopped += 1);
+                }
+            }
+            Err(AppError::ConsentRequired { .. }) => {
+                self.record_stamp(&live_rule.id, file_key, stamp, StampKind::SkippedLarge);
+                if let Some(app) = app {
+                    self.record_batch_event(app, &live_rule, |b| b.large += 1);
+                }
+            }
             Err(ref e) if needs_ffmpeg(e) => {
                 if let Some(app) = app {
-                    self.record_batch_event(app, &rule, |b| b.counts.no_ffmpeg += 1);
+                    self.record_batch_event(app, &live_rule, |b| b.counts.no_ffmpeg += 1);
+                }
+            }
+            Err(AppError::IcoTooLarge { width, height, max }) => {
+                self.record_stamp(&live_rule.id, file_key, stamp, StampKind::Failed);
+                if let Some(app) = app {
+                    let reason = tr(
+                        "autoConvert.icoTooLarge",
+                        &[
+                            ("name", &file_name),
+                            ("width", &width.to_string()),
+                            ("height", &height.to_string()),
+                            ("max", &max.to_string()),
+                        ],
+                    );
+                    self.record_batch_event(app, &live_rule, |b| {
+                        b.counts.failed += 1;
+                        if b.first_error.is_none() {
+                            b.first_error = Some(reason);
+                        }
+                    });
                 }
             }
             Err(AppError::Io(_)) => {
                 // Transient I/O contention: report in batch without permanently
                 // poisoning the stamp so a retry or rescan can still convert it.
                 if let Some(app) = app {
-                    self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
+                    self.record_batch_event(app, &live_rule, |b| b.counts.failed += 1);
                 }
             }
             Err(_) => {
-                self.record_stamp(&rule.id, file_key, stamp, StampKind::Failed);
+                self.record_stamp(&live_rule.id, file_key, stamp, StampKind::Failed);
                 if let Some(app) = app {
-                    self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
+                    self.record_batch_event(app, &live_rule, |b| b.counts.failed += 1);
                 }
             }
         }
-        self.decrement_active_job(&rule.id, app);
     }
 
     fn convert_single(
         &self,
         rule: &WatchFolderRule,
         input_path: &Path,
-        stop: &dyn Fn() -> bool,
-    ) -> Result<(PathBuf, bool), AppError> {
-        let admitted_id = apply::capture_identity(input_path);
+        expected_stamp: SourceStamp,
+        token: CancellationToken,
+    ) -> Result<Option<(PathBuf, bool)>, AppError> {
+        let Some(cur_stamp) = safe_source_stamp(input_path) else {
+            return Ok(None);
+        };
+        if cur_stamp != expected_stamp {
+            return Ok(None);
+        }
+        if !rule.allow_large {
+            if let Some(bytes) = large_input(input_path) {
+                return Err(AppError::ConsentRequired { bytes });
+            }
+        }
+        let admitted_id = apply::capture_identity(input_path)
+            .ok_or_else(|| AppError::Io("Could not verify input file identity".into()))?;
         let content = sniff_file(input_path)
             .ok_or_else(|| AppError::Validate("Input file is no longer readable".into()))?;
         let source = self.rename_convert.canonical(content);
         let family = self.registry.resolve_family(&source);
-        let uses_ffmpeg = family == AssetFamily::Video
-            || self.registry.needs_ffmpeg(&family, &rule.target_format);
-        let _ff_slot = uses_ffmpeg.then(|| self.ffmpeg_slots.take(stop));
-        if stop() {
+        if token.is_cancelled() {
             return Err(AppError::Cancelled);
         }
 
         let parent = input_path
             .parent()
             .ok_or_else(|| AppError::Validate("Input file has no parent folder".into()))?;
+
+        // Audio/Video validators inspect the input path's extension (`memo.m4a`
+        // with `ftypisom` sniffs as `mp4`; WhatsApp `.ogg` Opus sniffs as `opus`).
+        // Stage a zero-copy hardlink `src.<canonical>` inside a hidden scratch
+        // workspace whenever the filename extension differs from `source`.
+        let raw_ext = input_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut _src_stage: Option<zero_fs::TempWorkspace> = None;
+        let effective_input: PathBuf = if raw_ext == source {
+            input_path.to_path_buf()
+        } else {
+            let ws = zero_fs::TempWorkspace::create(parent)
+                .map_err(|e| AppError::Io(format!("Could not stage input view: {e}")))?;
+            let staged_in = ws.path().join(format!("src.{source}"));
+            if std::fs::hard_link(input_path, &staged_in).is_err() {
+                std::fs::copy(input_path, &staged_in)
+                    .map_err(|e| AppError::Io(format!("Could not read input file: {e}")))?;
+            }
+            _src_stage = Some(ws);
+            staged_in
+        };
+
         let base_out = input_path.with_extension(&rule.target_format);
-        let same_as_input = base_out
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&input_path.to_string_lossy());
+        let same_as_input =
+            same_folder_path(&base_out.to_string_lossy(), &input_path.to_string_lossy());
         let (mut final_path, mut _out_claim) =
             self.reserve_output_path(&base_out, rule.overwrite, same_as_input);
         let clobber = rule.overwrite
             && !same_as_input
-            && final_path
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&base_out.to_string_lossy());
+            && same_folder_path(&final_path.to_string_lossy(), &base_out.to_string_lossy());
 
         let mut opts = rule.options.clone();
-        opts.entry("quality".to_string())
-            .or_insert_with(|| 90.into());
         opts.insert("overwrite".into(), clobber.into());
-        opts.insert("confirm_large".into(), true.into());
+        opts.insert("confirm_large".into(), rule.allow_large.into());
 
         let mut req = ConversionRequest {
             family: family.clone(),
-            input_path: input_path.to_string_lossy().into_owned(),
+            input_path: effective_input.to_string_lossy().into_owned(),
             output_path: final_path.to_string_lossy().into_owned(),
             output_root: parent.to_string_lossy().into_owned(),
             output_format: OutputFormat(rule.target_format.clone()),
@@ -927,7 +1689,6 @@ impl WatchFolders {
 
         self.registry.validate(family, &req)?;
 
-        let token = tokio_util::sync::CancellationToken::new();
         let ctx = ExecContext {
             token: Some(token),
             progress: None,
@@ -935,7 +1696,6 @@ impl WatchFolders {
         record_self_produced(&final_path, &final_path);
         let conv = match convert(&self.registry, &req, &ctx) {
             Err(AppError::Io(_)) if !clobber && final_path.exists() => {
-                // External writer created `final_path` mid-conversion: pick the next free name.
                 let (next_path, next_claim) =
                     self.reserve_output_path(&base_out, false, same_as_input);
                 final_path = next_path;
@@ -950,21 +1710,21 @@ impl WatchFolders {
             return Err(AppError::Execute(conv.message));
         }
         record_self_produced(&final_path, &final_path);
+        // Drop the temporary input hardlink before moving the original to the
+        // Recycle Bin so our own staged link never holds a reference or alters link count.
+        drop(_src_stage);
 
+        let distinct_output =
+            !same_folder_path(&final_path.to_string_lossy(), &input_path.to_string_lossy());
         let mut recycled = false;
-        if rule.recycle_original && !same_as_input && final_path.is_file() {
+        if rule.recycle_original && distinct_output && final_path.is_file() {
             recycled = recycle_source(input_path, || {
-                admitted_id.is_none_or(|fid| apply::matches_identity(input_path, fid))
+                apply::matches_identity(input_path, admitted_id)
             });
         }
         #[cfg(not(test))]
-        rename_convert::shell_notice::file_converted(
-            input_path,
-            &final_path,
-            input_path,
-            !recycled,
-        );
-        Ok((final_path, recycled))
+        badge::notify_watch_output(&final_path, recycled.then_some(input_path));
+        Ok(Some((final_path, recycled)))
     }
 
     fn record_stamp(&self, rule_id: &str, file_key: String, stamp: SourceStamp, kind: StampKind) {
@@ -1005,6 +1765,7 @@ impl WatchFolders {
                     counts: FolderCounts::default(),
                     large: 0,
                     single_pair: None,
+                    first_error: None,
                     started_at: now,
                     last_activity: now,
                     flusher_running: false,
@@ -1029,6 +1790,9 @@ impl WatchFolders {
                 .name("zc-watch-card".into())
                 .spawn(move || loop {
                     std::thread::sleep(Duration::from_millis(250));
+                    if this.quitting.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let active = this
                         .live
                         .lock()
@@ -1056,34 +1820,93 @@ impl WatchFolders {
         }
     }
 
-    pub fn shut_down(&self, _max: Duration) {
+    pub fn shut_down(&self, max: Duration) {
         self.quitting.store(true, Ordering::SeqCst);
-        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        for st in live.values_mut() {
-            st.watching = false;
-            st.watching_thread_gen = None;
-            st.generation = st.generation.wrapping_add(1);
-            if let Some(cancel) = st.cancel.take() {
-                cancel.cancel();
+        self.shutdown_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
+        let mut gen_updates = Vec::new();
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            for (rid, st) in live.iter_mut() {
+                st.watching = false;
+                st.watching_thread_gen = None;
+                st.generation = st.generation.wrapping_add(1);
+                gen_updates.push((rid.clone(), st.generation));
+                st.job_token.cancel();
+                if let Some(cancel) = st.cancel.take() {
+                    cancel.cancel();
+                }
             }
         }
-        drop(live);
-        let _ = self.queue.drain();
+        if let Some(tx) = self.raw_tx.get() {
+            for (rule_id, generation) in gen_updates {
+                let _ = tx.send(RawWatchMsg::SetRuleGen {
+                    rule_id,
+                    generation,
+                });
+            }
+        }
+        drop(self.queue.drain());
+
+        let deadline = Instant::now() + max;
+        while Instant::now() < deadline {
+            let busy = self
+                .live
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .any(|l| l.active_jobs > 0);
+            if !busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
     }
 
     pub fn resume(self: &Arc<Self>, app: Option<&AppHandle>) {
+        let fresh = CancellationToken::new();
+        *self
+            .shutdown_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = fresh.clone();
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            for st in live.values_mut() {
+                st.job_token = fresh.child_token();
+            }
+        }
         self.quitting.store(false, Ordering::SeqCst);
         self.reconcile_watchers_and_badges(app);
     }
 }
 
+fn format_elapsed(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs_f64();
+    if secs < 1.0 {
+        format!("{:.0} ms", secs * 1000.0)
+    } else {
+        format!("{secs:.1} s")
+    }
+}
+
 fn show_watch_batch_card(app: &AppHandle, b: WatchBatch) {
-    let total_events = b.counts.done + b.counts.failed + b.counts.no_ffmpeg + b.large;
+    let total_events =
+        b.counts.done + b.counts.failed + b.counts.no_ffmpeg + b.counts.stopped + b.large;
     if total_events == 0 {
         return;
     }
+    if b.counts.no_ffmpeg > 0 {
+        crate::tray::open_settings(app, "video");
+    }
     let elapsed = b.started_at.elapsed();
-    if b.counts.done == 1 && b.counts.failed == 0 && b.counts.no_ffmpeg == 0 && b.large == 0 {
+    if b.counts.done == 1
+        && b.counts.failed == 0
+        && b.counts.no_ffmpeg == 0
+        && b.counts.stopped == 0
+        && b.large == 0
+    {
         if let Some((from, to)) = b.single_pair {
             let bin = tr(
                 if b.keep_original {
@@ -1095,12 +1918,7 @@ fn show_watch_batch_card(app: &AppHandle, b: WatchBatch) {
                 },
                 &[],
             );
-            let secs = elapsed.as_secs_f64();
-            let time = if secs < 1.0 {
-                format!("{:.0} ms", secs * 1000.0)
-            } else {
-                format!("{secs:.1} s")
-            };
+            let time = format_elapsed(elapsed);
             let body = join_sentences(&[tr("rename.converted", &[("time", &time)]), bin]);
             crate::receipt::show(
                 app,
@@ -1113,13 +1931,63 @@ fn show_watch_batch_card(app: &AppHandle, b: WatchBatch) {
             return;
         }
     }
-    let (tone, body) = folder_summary(&b.counts, b.large, 0, b.keep_original, elapsed);
+
+    let n = |v: usize| v.to_string();
+    let mut parts = Vec::new();
+    if b.counts.done > 0 || (b.counts.failed > 0 && b.first_error.is_none()) {
+        parts.push(tr_n(
+            "rename.folderConverted",
+            b.counts.done as u64,
+            &[("time", &format_elapsed(elapsed))],
+        ));
+    }
+    if b.counts.done > 0 {
+        if b.keep_original {
+            parts.push(tr("rename.originalsKept", &[]));
+        } else if b.counts.not_binned == 0 {
+            parts.push(tr("rename.originalsBin", &[]));
+        } else {
+            parts.push(tr_n(
+                "rename.notBinnedMany",
+                b.counts.not_binned as u64,
+                &[],
+            ));
+        }
+    }
+    if let Some(detail) = b.first_error {
+        parts.push(detail);
+        if b.counts.failed > 1 {
+            parts.push(tr("rename.folderFailed", &[("count", &n(b.counts.failed))]));
+        }
+    } else if b.counts.failed > 0 {
+        parts.push(tr("rename.folderFailed", &[("count", &n(b.counts.failed))]));
+    }
+    if b.counts.stopped > 0 {
+        parts.push(tr(
+            "autoConvert.folderStopped",
+            &[("count", &n(b.counts.stopped))],
+        ));
+    }
+    if b.counts.no_ffmpeg > 0 {
+        parts.push(tr(
+            "autoConvert.folderNoFfmpeg",
+            &[("count", &n(b.counts.no_ffmpeg))],
+        ));
+    }
+    if b.large > 0 {
+        parts.push(tr("autoConvert.folderLarge", &[("count", &n(b.large))]));
+    }
+    let tone = if b.counts.failed > 0 || b.counts.no_ffmpeg > 0 || b.counts.done == 0 {
+        Tone::Warning
+    } else {
+        Tone::Success
+    };
     crate::receipt::show(
         app,
         Receipt {
             tone,
             title: format!("{} → {}", b.folder_name, b.target.to_uppercase()),
-            body,
+            body: join_sentences(&parts),
         },
     );
 }
@@ -1131,13 +1999,10 @@ fn recycle_source(path: &Path, still_same: impl Fn() -> bool) -> bool {
     #[cfg(not(test))]
     {
         for attempt in 0..6 {
-            if !still_same() {
+            if !path.exists() || !still_same() {
                 return false;
             }
             if trash::delete(path).is_ok() {
-                return true;
-            }
-            if !path.exists() {
                 return true;
             }
             if attempt < 5 {
@@ -1152,62 +2017,168 @@ fn recycle_source(path: &Path, still_same: impl Fn() -> bool) -> bool {
     }
 }
 
-fn quick_stamp(path: &Path) -> Option<SourceStamp> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() == 0 {
-        return None;
+/// Lexical path normalization (`..` / `.` collapsed, verbatim `\\?\` stripped)
+/// used when canonicalizing a valid folder whose drive is temporarily offline.
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let stripped = strip_verbatim_str(&path.to_string_lossy());
+    let mut out = PathBuf::new();
+    for comp in Path::new(&stripped).components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let can_pop = out
+                    .components()
+                    .next_back()
+                    .is_some_and(|c| matches!(c, Component::Normal(_)));
+                if can_pop {
+                    out.pop();
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
     }
-    let (vol, index) = file_index_id(path).unwrap_or((0, 0));
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos() as u64);
-    stamp_from_open_file(&mut file, vol, index, meta.len(), mtime)
+    out
 }
 
-pub fn validate_watch_folder_path(path: &Path) -> Result<PathBuf, String> {
-    if !path.is_absolute() || !path.is_dir() {
-        return Err("Choose an existing folder.".into());
+/// Computes the relocated path of `rule_path` when `old_dir` (either the folder
+/// itself or an ancestor folder) is renamed to `new_dir`.
+fn relocate_under_renamed_dir(rule_path: &str, old_dir: &Path, new_dir: &Path) -> Option<PathBuf> {
+    let rule_clean = strip_verbatim_str(rule_path)
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\");
+    let old_clean = strip_verbatim_str(&old_dir.to_string_lossy())
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\");
+    if old_clean.is_empty() {
+        return None;
     }
-    let canon = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if rule_clean.eq_ignore_ascii_case(&old_clean) {
+        return Some(new_dir.to_path_buf());
+    }
+    if rule_clean.len() > old_clean.len()
+        && rule_clean.as_bytes().get(old_clean.len()) == Some(&b'\\')
+        && rule_clean[..old_clean.len()].eq_ignore_ascii_case(&old_clean)
+    {
+        let rel = &rule_clean[old_clean.len() + 1..];
+        return Some(new_dir.join(rel));
+    }
+    None
+}
+
+fn is_inside_dir(candidate: &Path, dir: &Path) -> bool {
+    let c = norm_path_key(&candidate.to_string_lossy());
+    let d = norm_path_key(&dir.to_string_lossy());
+    !d.is_empty() && (c == d || c.starts_with(&format!("{d}\\")))
+}
+
+fn validate_configured_watch_path(path: &Path, data_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(tr("autoConvert.errChooseFolder", &[]));
+    }
+    let canon = if path.exists() {
+        dunce::canonicalize(path).unwrap_or_else(|_| normalize_lexical_path(path))
+    } else {
+        normalize_lexical_path(path)
+    };
     if canon.parent().is_none() || canon.file_name().is_none_or(|n| n.is_empty()) {
-        return Err("A whole drive cannot be set as an auto-convert folder.".into());
+        return Err(tr("autoConvert.errDriveRoot", &[]));
     }
-    let lower =
-        format!("{}\\", canon.to_string_lossy().trim_end_matches('\\')).to_ascii_lowercase();
+    if canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(rename_convert::rule::is_reserved_dos_name)
+    {
+        return Err(tr("autoConvert.errSystemFolder", &[]));
+    }
+
+    let lower = format!(
+        "{}\\",
+        strip_verbatim_str(&canon.to_string_lossy()).trim_end_matches(['\\', '/'])
+    )
+    .replace('/', "\\")
+    .to_ascii_lowercase();
+
     const FORBIDDEN_TREES: &[&str] = &[
         "\\windows\\",
         "\\program files",
         "\\programdata\\",
+        "\\appdata\\",
         "\\$recycle.bin\\",
         "\\system volume information\\",
         "\\.git\\",
         "\\node_modules\\",
     ];
     if FORBIDDEN_TREES.iter().any(|s| lower.contains(s)) {
-        return Err("System and repository folders cannot be auto-converted.".into());
+        return Err(tr("autoConvert.errSystemFolder", &[]));
     }
-    for root in watch::user_folders()
+
+    if let Some(dd) = data_dir {
+        let dd_canon = dunce::canonicalize(dd).unwrap_or_else(|_| normalize_lexical_path(dd));
+        if is_inside_dir(&canon, &dd_canon) {
+            return Err(tr("autoConvert.errSystemFolder", &[]));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let exe_canon =
+                dunce::canonicalize(exe_dir).unwrap_or_else(|_| normalize_lexical_path(exe_dir));
+            // Only guard install dirs outside temp/target test runners: in production
+            // ZeroConverter's install dir holds the binary and license files.
+            let exe_lower = exe_canon.to_string_lossy().to_ascii_lowercase();
+            if !exe_lower.contains("\\temp\\") && is_inside_dir(&canon, &exe_canon) {
+                return Err(tr("autoConvert.errSystemFolder", &[]));
+            }
+        }
+    }
+
+    let mut bare_roots: Vec<PathBuf> = watch::user_folders()
         .into_iter()
         .chain(watch::desktop_folders())
-    {
-        let r_canon = dunce::canonicalize(&root).unwrap_or(root);
+        .collect();
+    for env_key in [
+        "USERPROFILE",
+        "PUBLIC",
+        "OneDrive",
+        "OneDriveConsumer",
+        "OneDriveCommercial",
+    ] {
+        if let Some(val) = std::env::var_os(env_key) {
+            if !val.is_empty() {
+                let p = PathBuf::from(val);
+                if env_key == "USERPROFILE" {
+                    if let Some(users_parent) = p.parent() {
+                        bare_roots.push(users_parent.to_path_buf());
+                    }
+                }
+                bare_roots.push(p);
+            }
+        }
+    }
+
+    for root in bare_roots {
+        let r_canon = if root.exists() {
+            dunce::canonicalize(&root).unwrap_or_else(|_| normalize_lexical_path(&root))
+        } else {
+            normalize_lexical_path(&root)
+        };
         if same_folder_path(&canon.to_string_lossy(), &r_canon.to_string_lossy()) {
-            return Err(
-                "Create or pick a subfolder rather than converting your entire Desktop, Downloads or Documents folder."
-                    .into(),
-            );
+            return Err(tr("autoConvert.errKnownFolder", &[]));
         }
     }
     Ok(canon)
 }
 
+pub fn validate_watch_folder_path(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(tr("autoConvert.errChooseFolder", &[]));
+    }
+    validate_configured_watch_path(path, None)
+}
+
 pub fn same_folder_path(a: &str, b: &str) -> bool {
-    let na = a.trim_end_matches(['\\', '/']).replace('/', "\\");
-    let nb = b.trim_end_matches(['\\', '/']).replace('/', "\\");
-    na.eq_ignore_ascii_case(&nb)
+    norm_path_key(a) == norm_path_key(b)
 }
 
 fn folder_display_name(path: &Path) -> String {
@@ -1243,6 +2214,33 @@ mod tests {
         (wf, data_dir)
     }
 
+    fn make_task(
+        wf: &Arc<WatchFolders>,
+        rule_id: &str,
+        path: PathBuf,
+        stamp: SourceStamp,
+    ) -> WatchTask {
+        let claim = wf.rename_convert.claim(&path).unwrap();
+        {
+            let root_tok = wf.root_token();
+            let mut live = wf.live.lock().unwrap();
+            live.entry(rule_id.to_string())
+                .or_insert_with(|| LiveRule::new(&root_tok))
+                .active_jobs += 1;
+        }
+        WatchTask {
+            rule_id: rule_id.to_string(),
+            path,
+            stamp,
+            claim,
+            _job_guard: ActiveJobGuard {
+                wf: Arc::clone(wf),
+                rule_id: rule_id.to_string(),
+                app: None,
+            },
+        }
+    }
+
     fn write_tiny_png(path: &Path, color: [u8; 4]) {
         let mut img = image::RgbaImage::new(8, 8);
         for px in img.pixels_mut() {
@@ -1252,11 +2250,24 @@ mod tests {
     }
 
     #[test]
-    fn guardrails_reject_drive_roots_system_dirs_and_bare_known_folders() {
+    fn guardrails_reject_drive_roots_system_appdata_and_bare_known_folders() {
         #[cfg(windows)]
         {
             assert!(validate_watch_folder_path(Path::new(r"C:\")).is_err());
             assert!(validate_watch_folder_path(Path::new(r"C:\Windows")).is_err());
+            assert!(
+                validate_configured_watch_path(
+                    Path::new(r"C:\Users\me\AppData\Local\ZeroConverter\folder-icons"),
+                    None
+                )
+                .is_err(),
+                "AppData must be rejected even when validated lexically"
+            );
+            assert!(
+                validate_configured_watch_path(Path::new(r"C:\Users\me\Desktop\CON"), None)
+                    .is_err(),
+                "Reserved DOS folder name must be rejected"
+            );
             for known in watch::user_folders() {
                 if known.is_dir() {
                     assert!(
@@ -1266,11 +2277,162 @@ mod tests {
                     );
                 }
             }
+            if let Some(profile) = std::env::var_os("USERPROFILE") {
+                let p = PathBuf::from(profile);
+                if p.is_dir() {
+                    assert!(validate_watch_folder_path(&p).is_err());
+                }
+            }
         }
-        let sub = tempfile::tempdir().unwrap();
+        let sub = non_appdata_tempdir();
         let nested = sub.path().join("MyDropFolder");
         std::fs::create_dir_all(&nested).unwrap();
         assert!(validate_watch_folder_path(&nested).is_ok());
+    }
+
+    fn non_appdata_tempdir() -> tempfile::TempDir {
+        // `%TEMP%` on Windows sits under `AppData\Local\Temp`, which our guardrails
+        // intentionally reject. Create test user folders under `CARGO_TARGET_DIR`
+        // (or the workspace target dir) outside `AppData`.
+        let base = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
+            .join("test-user-folders");
+        std::fs::create_dir_all(&base).unwrap();
+        tempfile::tempdir_in(base).unwrap()
+    }
+
+    #[test]
+    fn startup_sanitizer_drops_forbidden_and_deduplicates_rules() {
+        let (wf, _data) = test_harness();
+        let tmp = non_appdata_tempdir();
+        let valid_dir = tmp.path().join("ValidInbox");
+        std::fs::create_dir_all(&valid_dir).unwrap();
+
+        let mut bad_opts = serde_json::Map::new();
+        bad_opts.insert("quality".into(), 82.into());
+        bad_opts.insert("unknown_bogus_key".into(), true.into());
+
+        let raw = vec![
+            WatchFolderRule {
+                id: String::new(),
+                enabled: true,
+                path: valid_dir.to_string_lossy().into_owned(),
+                dir_id: None,
+                target_format: "JPEG".into(),
+                recycle_original: true,
+                overwrite: false,
+                allow_large: false,
+                options: bad_opts,
+            },
+            // Duplicate path with different casing + trailing slash
+            WatchFolderRule {
+                id: "dup".into(),
+                enabled: true,
+                path: format!("{}\\", valid_dir.to_string_lossy().to_uppercase()),
+                dir_id: None,
+                target_format: "png".into(),
+                recycle_original: false,
+                overwrite: false,
+                allow_large: false,
+                options: serde_json::Map::new(),
+            },
+            // Forbidden AppData path
+            WatchFolderRule {
+                id: "evil".into(),
+                enabled: true,
+                path: r"C:\Users\pc\AppData\Local\Temp\Icons".into(),
+                dir_id: None,
+                target_format: "webp".into(),
+                recycle_original: true,
+                overwrite: false,
+                allow_large: false,
+                options: serde_json::Map::new(),
+            },
+            // Unsupported format
+            WatchFolderRule {
+                id: "badfmt".into(),
+                enabled: true,
+                path: tmp.path().join("Other").to_string_lossy().into_owned(),
+                dir_id: None,
+                target_format: "exe".into(),
+                recycle_original: true,
+                overwrite: false,
+                allow_large: false,
+                options: serde_json::Map::new(),
+            },
+        ];
+
+        let (cleaned, dirty) = wf.sanitize_loaded_rules(raw);
+        assert!(dirty);
+        assert_eq!(cleaned.len(), 1);
+        assert!(!cleaned[0].id.is_empty());
+        assert_eq!(cleaned[0].target_format, "jpg");
+        assert!(cleaned[0].options.contains_key("quality"));
+        assert!(!cleaned[0].options.contains_key("unknown_bogus_key"));
+    }
+
+    #[test]
+    fn primary_family_for_pure_rust_audio_does_not_claim_ffmpeg_needed() {
+        let (wf, _data) = test_harness();
+        for pure_audio in ["mp3", "wav", "flac", "ogg", "aiff", "opus"] {
+            assert!(
+                !wf.target_may_need_ffmpeg(pure_audio),
+                "{pure_audio} is encoded in pure Rust and must not claim FFmpeg needed"
+            );
+        }
+        for ff_target in ["mp4", "mkv", "webm", "mov", "gif", "m4a", "aac"] {
+            assert!(
+                wf.target_may_need_ffmpeg(ff_target),
+                "{ff_target} requires FFmpeg"
+            );
+        }
+        for pure_img in ["png", "jpg", "webp", "ico", "pdf", "avif", "dds"] {
+            assert!(!wf.target_may_need_ffmpeg(pure_img), "{pure_img}");
+        }
+    }
+
+    #[test]
+    fn baseline_existing_files_matches_safe_source_stamp_exactly() {
+        let (wf, _data) = test_harness();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Existing");
+        std::fs::create_dir_all(&folder).unwrap();
+        let png = folder.join("old.png");
+        write_tiny_png(&png, [10, 20, 30, 255]);
+
+        wf.baseline_existing_files("r-base", &folder);
+        let live_stamp = safe_source_stamp(&png).unwrap();
+        assert!(
+            wf.store
+                .lock()
+                .unwrap()
+                .matches("r-base", "old.png", live_stamp),
+            "baselined stamp must match live probe stamp (Win32 FILETIME parity)"
+        );
+    }
+
+    #[test]
+    fn ancestor_relocation_rewrites_watched_subfolder_paths() {
+        let relocated = relocate_under_renamed_dir(
+            r"C:\Users\pc\Desktop\ProjectA\Assets\Inbox",
+            Path::new(r"C:\Users\pc\Desktop\projecta"),
+            Path::new(r"C:\Users\pc\Desktop\ProjectB"),
+        )
+        .unwrap();
+        assert_eq!(
+            relocated,
+            PathBuf::from(r"C:\Users\pc\Desktop\ProjectB\Assets\Inbox")
+        );
+        assert!(
+            relocate_under_renamed_dir(
+                r"C:\Users\pc\Desktop\ProjectA2\Inbox",
+                Path::new(r"C:\Users\pc\Desktop\ProjectA"),
+                Path::new(r"C:\Users\pc\Desktop\ProjectB"),
+            )
+            .is_none(),
+            "sibling prefix must never match"
+        );
     }
 
     #[test]
@@ -1291,22 +2453,16 @@ mod tests {
             allow_large: false,
             options: serde_json::Map::new(),
         };
-        wf.rules.lock().unwrap().push(rule.clone());
+        wf.rules.lock().unwrap().push(rule);
 
         // 1. Keep original = true: converts photo.png -> photo.webp and stamps it.
         let png = folder.join("photo.png");
         write_tiny_png(&png, [220, 40, 80, 255]);
-        let stamp1 = quick_stamp(&png).unwrap();
-        let claim1 = wf.rename_convert.claim(&png).unwrap();
-        wf.execute_watch_task(
-            None,
-            WatchTask {
-                rule: rule.clone(),
-                path: png.clone(),
-                stamp: stamp1,
-                claim: claim1,
-            },
-        );
+        let stamp1 = safe_source_stamp(&png).unwrap();
+        let task1 = make_task(&wf, "r1", png.clone(), stamp1);
+        wf.execute_watch_task(None, task1);
+        assert_eq!(wf.live.lock().unwrap().get("r1").unwrap().active_jobs, 0);
+
         let webp = folder.join("photo.webp");
         assert!(webp.is_file(), "webp output must be created");
         assert!(
@@ -1320,27 +2476,72 @@ mod tests {
 
         // 2. Editing photo.png changes its bytes -> new stamp -> does NOT match old stamp!
         write_tiny_png(&png, [20, 180, 240, 255]);
-        let stamp2 = quick_stamp(&png).unwrap();
+        let stamp2 = safe_source_stamp(&png).unwrap();
         assert!(!wf.store.lock().unwrap().matches("r1", "photo.png", stamp2));
 
-        // 3. Recycle original = true + overwrite = false -> creates photo (2).webp and removes png
-        let mut recycle_rule = rule;
-        recycle_rule.recycle_original = true;
-        let claim2 = wf.rename_convert.claim(&png).unwrap();
-        wf.execute_watch_task(
-            None,
-            WatchTask {
-                rule: recycle_rule,
-                path: png.clone(),
-                stamp: stamp2,
-                claim: claim2,
-            },
-        );
+        // 3. Updating live rule recycle_original = true + overwrite = false -> creates photo (2).webp and removes png
+        wf.rules.lock().unwrap()[0].recycle_original = true;
+        let task2 = make_task(&wf, "r1", png.clone(), stamp2);
+        wf.execute_watch_task(None, task2);
         assert!(folder.join("photo (2).webp").is_file());
         assert!(
             !png.exists(),
             "original disposed when recycle_original=true"
         );
+    }
+
+    #[test]
+    fn misnamed_or_cross_extension_audio_stages_canonical_view_and_converts() {
+        let (wf, _data) = test_harness();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("AudioDrop");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let rule = WatchFolderRule {
+            id: "r-audio".into(),
+            enabled: true,
+            path: folder.to_string_lossy().into_owned(),
+            dir_id: file_index_id(&folder),
+            target_format: "flac".into(),
+            recycle_original: true,
+            overwrite: false,
+            allow_large: false,
+            options: serde_json::Map::new(),
+        };
+        wf.rules.lock().unwrap().push(rule);
+
+        // Create a real 16-bit mono PCM WAV file saved under `.aifc` (raw ext != canonical `wav`)
+        let misnamed = folder.join("clip.aifc");
+        let samples = 512u32;
+        let data_bytes = samples * 2;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&22_050u32.to_le_bytes());
+        wav.extend_from_slice(&44_100u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for i in 0..samples {
+            let v = ((i as i16).wrapping_mul(37)) ^ 0x1234;
+            wav.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&misnamed, wav).unwrap();
+
+        let stamp = safe_source_stamp(&misnamed).unwrap();
+        let task = make_task(&wf, "r-audio", misnamed.clone(), stamp);
+        wf.execute_watch_task(None, task);
+
+        assert!(
+            folder.join("clip.flac").is_file(),
+            "staged src.wav hardlink must allow AudioHandler to convert clip.aifc -> clip.flac"
+        );
+        assert!(!misnamed.exists(), "original clip.aifc recycled");
     }
 
     #[test]
@@ -1361,7 +2562,7 @@ mod tests {
             allow_large: false,
             options: serde_json::Map::new(),
         };
-        wf.rules.lock().unwrap().push(rule.clone());
+        wf.rules.lock().unwrap().push(rule);
 
         let png = folder.join("ab.png");
         let jpg = folder.join("ab.jpg");
@@ -1370,45 +2571,25 @@ mod tests {
             .save_with_format(&jpg, image::ImageFormat::Jpeg)
             .unwrap();
 
-        let s_png = quick_stamp(&png).unwrap();
-        let s_jpg = quick_stamp(&jpg).unwrap();
-        let c_png = wf.rename_convert.claim(&png).unwrap();
-        let c_jpg = wf.rename_convert.claim(&jpg).unwrap();
+        let s_png = safe_source_stamp(&png).unwrap();
+        let s_jpg = safe_source_stamp(&jpg).unwrap();
+        let t_png = make_task(&wf, "r-same-stem", png.clone(), s_png);
+        let t_jpg = make_task(&wf, "r-same-stem", jpg.clone(), s_jpg);
 
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             let wf1 = Arc::clone(&wf);
-            let r1 = rule.clone();
-            let p1 = png.clone();
             let b1 = &barrier;
             scope.spawn(move || {
                 b1.wait();
-                wf1.execute_watch_task(
-                    None,
-                    WatchTask {
-                        rule: r1,
-                        path: p1,
-                        stamp: s_png,
-                        claim: c_png,
-                    },
-                );
+                wf1.execute_watch_task(None, t_png);
             });
 
             let wf2 = Arc::clone(&wf);
-            let r2 = rule.clone();
-            let p2 = jpg.clone();
             let b2 = &barrier;
             scope.spawn(move || {
                 b2.wait();
-                wf2.execute_watch_task(
-                    None,
-                    WatchTask {
-                        rule: r2,
-                        path: p2,
-                        stamp: s_jpg,
-                        claim: c_jpg,
-                    },
-                );
+                wf2.execute_watch_task(None, t_jpg);
             });
         });
 
@@ -1422,5 +2603,14 @@ mod tests {
         );
         assert!(!png.exists(), "ab.png must be recycled");
         assert!(!jpg.exists(), "ab.jpg must be recycled");
+        assert_eq!(
+            wf.live
+                .lock()
+                .unwrap()
+                .get("r-same-stem")
+                .unwrap()
+                .active_jobs,
+            0
+        );
     }
 }

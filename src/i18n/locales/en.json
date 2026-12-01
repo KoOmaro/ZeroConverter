@@ -439,7 +439,24 @@
       "badgeTip": "ZeroConverter · Auto-convert",
       "pausedDeleted": "This folder was moved or deleted, so auto-conversion was paused.",
       "startedTitle": "{{name}} → {{format}} (auto)",
-      "startedBody": "Compatible files added here will automatically convert to {{format}}. Manage or pause anytime in Settings."
+      "startedBody": "Compatible files added here will automatically convert to {{format}}. Manage or pause anytime in Settings.",
+      "bangFoldersTitle": "Auto-convert is for folders",
+      "bangFoldersBody": "! turns a folder into an auto-convert folder. {{name}} has its name back; leave out ! to convert this file once.",
+      "bangFoldersOnly": "! turns a folder into an auto-convert folder.",
+      "folderCollisionBody": "A folder named {{name}} already exists, so this folder stayed named {{current}}.",
+      "folderStillNamed": "The folder is still named {{name}}.",
+      "folderNoFfmpeg": "Waiting for FFmpeg: {{count}}. Download it in the window that opened, then click Convert existing files now.",
+      "folderLarge": "Skipped because they are over 100 MB: {{count}}. Turn on Convert files over 100 MB in Settings to include them.",
+      "folderStopped": "Stopped because auto-convert was paused or closing: {{count}}.",
+      "icoTooLarge": "{{name}} is {{width}}×{{height}} px (ICO holds up to {{max}}×{{max}} px; choose Fit to 256×256 in Settings).",
+      "errChooseFolder": "Choose an existing folder.",
+      "errDriveRoot": "A whole drive cannot be set as an auto-convert folder.",
+      "errSystemFolder": "System, application, and repository folders cannot be auto-converted.",
+      "errKnownFolder": "Create or pick a subfolder rather than converting your entire user, cloud, Desktop, Downloads, or Documents folder.",
+      "errUnsupportedFormat": "Unsupported output format: {{format}}.",
+      "errRuleNotFound": "Folder rule not found.",
+      "errEnableFirst": "Enable auto-convert on this folder first.",
+      "errFolderMissing": "This folder could not be found on disk."
     }
   },
   "preflight": {
@@ -494,6 +511,7 @@
     "overwriteLabel": "Overwrite existing output files",
     "allowLargeLabel": "Convert files over 100 MB",
     "scanNow": "Convert existing files now",
-    "scanStarted": "Scanning…"
+    "scanStarted": "Scanning…",
+    "notWatchedTitle": "This folder cannot be watched right now: it may be on a drive that is unplugged or unreachable on the network. ZeroConverter keeps trying automatically."
   }
 }

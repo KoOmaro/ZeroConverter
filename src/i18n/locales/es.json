@@ -448,7 +448,24 @@
       "badgeTip": "ZeroConverter · Conversión automática",
       "pausedDeleted": "Esta carpeta se movió o eliminó, por lo que se pausó la conversión automática.",
       "startedTitle": "{{name}} → {{format}} (automático)",
-      "startedBody": "Los archivos compatibles que se añadan aquí se convertirán automáticamente a {{format}}. Puedes gestionarlo en Configuración."
+      "startedBody": "Los archivos compatibles que se añadan aquí se convertirán automáticamente a {{format}}. Puedes gestionarlo en Configuración.",
+      "bangFoldersTitle": "La conversión automática es para carpetas",
+      "bangFoldersBody": "! convierte una carpeta en carpeta de conversión automática. {{name}} recuperó su nombre; quita ! para convertir este archivo una sola vez.",
+      "bangFoldersOnly": "! convierte una carpeta en carpeta de conversión automática.",
+      "folderCollisionBody": "Ya existe una carpeta llamada {{name}}, por lo que esta carpeta conservó el nombre {{current}}.",
+      "folderStillNamed": "La carpeta sigue llamándose {{name}}.",
+      "folderNoFfmpeg": "Esperando FFmpeg: {{count}}. Descárgalo en la ventana que se abrió y luego haz clic en Convertir archivos existentes ahora.",
+      "folderLarge": "Omitidos por superar 100 MB: {{count}}. Activa Convertir archivos de más de 100 MB en Configuración para incluirlos.",
+      "folderStopped": "Detenidos porque la conversión automática se pausó o se estaba cerrando: {{count}}.",
+      "icoTooLarge": "{{name}} mide {{width}}×{{height}} px (ICO admite hasta {{max}}×{{max}} px; elige Ajustar a 256×256 en Configuración).",
+      "errChooseFolder": "Elige una carpeta existente.",
+      "errDriveRoot": "No se puede usar una unidad entera como carpeta de conversión automática.",
+      "errSystemFolder": "Las carpetas del sistema, de aplicaciones y de repositorios no se pueden convertir automáticamente.",
+      "errKnownFolder": "Crea o elige una subcarpeta en lugar de convertir toda tu carpeta de usuario, nube, Escritorio, Descargas o Documentos.",
+      "errUnsupportedFormat": "Formato de salida no compatible: {{format}}.",
+      "errRuleNotFound": "No se encontró la regla de la carpeta.",
+      "errEnableFirst": "Activa primero la conversión automática en esta carpeta.",
+      "errFolderMissing": "No se encontró esta carpeta en el disco."
     }
   },
   "preflight": {
@@ -503,6 +520,7 @@
     "overwriteLabel": "Sobrescribir archivos de salida existentes",
     "allowLargeLabel": "Convertir archivos de más de 100 MB",
     "scanNow": "Convertir archivos existentes ahora",
-    "scanStarted": "Analizando…"
+    "scanStarted": "Analizando…",
+    "notWatchedTitle": "No se puede vigilar esta carpeta ahora mismo: puede estar en una unidad desconectada o inaccesible en la red. ZeroConverter sigue intentándolo automáticamente."
   }
 }

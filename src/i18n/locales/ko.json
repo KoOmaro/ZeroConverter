@@ -430,7 +430,24 @@
       "badgeTip": "ZeroConverter · 자동 변환",
       "pausedDeleted": "폴더가 이동되었거나 삭제되어 자동 변환을 일시 중지했습니다.",
       "startedTitle": "{{name}} → {{format}} (자동)",
-      "startedBody": "이 폴더에 추가되는 호환 파일은 자동으로 {{format}} 형식으로 변환됩니다. 설정에서 언제든 변경하거나 중지할 수 있습니다."
+      "startedBody": "이 폴더에 추가되는 호환 파일은 자동으로 {{format}} 형식으로 변환됩니다. 설정에서 언제든 변경하거나 중지할 수 있습니다.",
+      "bangFoldersTitle": "자동 변환은 폴더 전용입니다",
+      "bangFoldersBody": "! 기호는 폴더를 자동 변환 폴더로 설정합니다. {{name}}의 이름을 원래대로 되돌렸습니다. 이 파일을 한 번만 변환하려면 !를 빼세요.",
+      "bangFoldersOnly": "! 기호는 폴더를 자동 변환 폴더로 설정합니다.",
+      "folderCollisionBody": "{{name}} 폴더가 이미 있어 이 폴더 이름이 {{current}} 상태로 유지되었습니다.",
+      "folderStillNamed": "폴더 이름이 여전히 {{name}}입니다.",
+      "folderNoFfmpeg": "FFmpeg 대기 중: {{count}}. 열린 창에서 다운로드한 뒤 '기존 파일 지금 변환'을 클릭하세요.",
+      "folderLarge": "100 MB를 초과하여 건너뜀: {{count}}. 포함하려면 설정에서 '100 MB 초과 파일 변환'을 켜세요.",
+      "folderStopped": "자동 변환이 일시 중지되었거나 종료 중이어서 중단됨: {{count}}.",
+      "icoTooLarge": "{{name}} 크기가 {{width}}×{{height}} px입니다(ICO는 최대 {{max}}×{{max}} px까지 지원하므로 설정에서 256×256 맞춤을 선택하세요).",
+      "errChooseFolder": "존재하는 폴더를 선택하세요.",
+      "errDriveRoot": "드라이브 전체는 자동 변환 폴더로 지정할 수 없습니다.",
+      "errSystemFolder": "시스템, 애플리케이션 및 저장소 폴더는 자동 변환할 수 없습니다.",
+      "errKnownFolder": "사용자, 클라우드, 바탕 화면, 다운로드 또는 문서 폴더 전체 대신 하위 폴더를 만들거나 선택하세요.",
+      "errUnsupportedFormat": "지원하지 않는 출력 형식입니다: {{format}}.",
+      "errRuleNotFound": "폴더 규칙을 찾을 수 없습니다.",
+      "errEnableFirst": "먼저 이 폴더의 자동 변환을 켜세요.",
+      "errFolderMissing": "디스크에서 이 폴더를 찾을 수 없습니다."
     }
   },
   "preflight": {
@@ -485,6 +502,7 @@
     "overwriteLabel": "기존 출력 파일 덮어쓰기",
     "allowLargeLabel": "100 MB 초과 파일 변환",
     "scanNow": "기존 파일 지금 변환",
-    "scanStarted": "검사 중…"
+    "scanStarted": "검사 중…",
+    "notWatchedTitle": "현재 이 폴더를 감시할 수 없습니다. 연결 해제된 드라이브에 있거나 네트워크에서 접근할 수 없을 수 있습니다. ZeroConverter가 자동으로 계속 재시도합니다."
   }
 }

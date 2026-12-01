@@ -834,7 +834,7 @@
   }
   select.zc-field {
     appearance: none;
-    padding-right: 26px;
+    padding-inline-end: 26px;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23808A94' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-position: right 7px center;
     background-size: 14px;
@@ -1082,3 +1082,13 @@ html:is([lang="ja"], [lang="ko"], [lang="zh-Hans"], [lang="hi"], [lang="ar"]) :i
    stay top right, as in every Windows app); the text inside each runs right to left. */
 html[dir="rtl"] .app-shell { direction: ltr; }
 html[dir="rtl"] :is(.shell-left, .shell-main, .shell-inspector, .zc-search-slot, .zc-dialog) { direction: rtl; }
+html[dir="rtl"] select.zc-field {
+  background-position: left 7px center;
+}
+html[dir="rtl"] .zc-range::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to left,
+    hsl(var(--accent-strong)) var(--fill, 50%),
+    hsl(var(--border-strong)) var(--fill, 50%)
+  );
+}

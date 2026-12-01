@@ -57,9 +57,10 @@ pub struct RenameConvert {
     /// The app is closing (Quit, or an update): no file is swapped any more,
     /// and no job is admitted. Set and cleared while holding `in_flight`.
     quitting: AtomicBool,
-    /// The files a job is working on, one job per file. Entries are added by
-    /// [`RenameConvert::claim`] and removed when the [`Claim`] is dropped.
-    in_flight: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The files a job is working on, one job per file (normalized path keys).
+    /// Entries are added by [`RenameConvert::claim`] and removed when the
+    /// [`Claim`] is dropped.
+    in_flight: Arc<Mutex<HashSet<String>>>,
     /// Jobs waiting for the `+` window, with their claims.
     ///
     /// Lock order: `in_flight` and `waiting` are never held together. A
@@ -138,8 +139,8 @@ const WORKER_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 /// Dropping it gives the file back, on every path (done, failed, cancelled,
 /// a window that never opened). Moved, never cloned.
 pub(crate) struct Claim {
-    in_flight: Arc<Mutex<HashSet<PathBuf>>>,
-    path: PathBuf,
+    in_flight: Arc<Mutex<HashSet<String>>>,
+    key: String,
 }
 
 impl Drop for Claim {
@@ -147,7 +148,7 @@ impl Drop for Claim {
         self.in_flight
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.path);
+            .remove(&self.key);
     }
 }
 
@@ -273,7 +274,9 @@ impl RenameConvert {
                     if !this.quitting.load(Ordering::SeqCst) {
                         if this.enabled.load(Ordering::Relaxed) {
                             this.handle(&app, event);
-                        } else if crate::watch_folders::is_watched_path(&event.old) {
+                        } else if crate::watch_folders::is_watched_path(&event.old)
+                            && is_directory_rename_target(&event.new)
+                        {
                             crate::watch_folders::state(&app)
                                 .on_directory_renamed(&app, &event.old, &event.new);
                         }
@@ -288,7 +291,9 @@ impl RenameConvert {
             self.handle_folder(app, &event);
             return;
         }
-        if crate::watch_folders::is_watched_path(&event.old) {
+        if crate::watch_folders::is_watched_path(&event.old)
+            && is_directory_rename_target(&event.new)
+        {
             crate::watch_folders::state(app).on_directory_renamed(app, &event.old, &event.new);
             return;
         }
@@ -335,8 +340,12 @@ impl RenameConvert {
             Decision::Restore => {
                 let _ = restore(&event.new, &event.old, event.at, admitted_id, false);
             }
-            Decision::Unsupported { .. } | Decision::Unreadable | Decision::Mismatch { .. } => {
-                let allow_unreadable = matches!(decision, Decision::Unreadable);
+            Decision::Unsupported { .. }
+            | Decision::Unreadable
+            | Decision::Mismatch { .. }
+            | Decision::FolderOnlyWatch => {
+                let allow_unreadable =
+                    matches!(decision, Decision::Unreadable | Decision::FolderOnlyWatch);
                 let restored = restore(
                     &event.new,
                     &event.old,
@@ -410,13 +419,15 @@ impl RenameConvert {
     /// Takes `path` for one job. `None` when another job has it, or once the
     /// app is quitting (read under the same lock `shut_down` sets it under).
     pub(crate) fn claim(&self, path: &Path) -> Option<Claim> {
+        let key = crate::watch_folders::norm_path_key(&path.to_string_lossy());
         let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        if self.quitting.load(Ordering::SeqCst) || !in_flight.insert(path.to_path_buf()) {
+        if self.quitting.load(Ordering::SeqCst) || key.is_empty() || !in_flight.insert(key.clone())
+        {
             return None;
         }
         Some(Claim {
             in_flight: Arc::clone(&self.in_flight),
-            path: path.to_path_buf(),
+            key,
         })
     }
 
@@ -520,7 +531,6 @@ impl RenameConvert {
             return;
         };
         debug(&format!("folder {:?} -> {plan:?}", event.new));
-        let folder = rename_back(&event.new, &plan.settled_path);
         let name = plan
             .settled_path
             .file_name()
@@ -529,21 +539,27 @@ impl RenameConvert {
             .into_owned();
         let upper = plan.target.to_uppercase();
         if let Some((title, body)) = folder_refusal(&plan) {
-            // Nothing is planned, so nothing goes to the Recycle Bin.
-            let body = if folder == plan.settled_path {
+            // Put back `event.old` (never a refused/reserved `settled_path` like `CON`).
+            let restored_dir = rename_back(&event.new, &event.old);
+            let old_display = base_name(&event.old);
+            let body = if restored_dir == event.old {
                 tr(
                     body,
                     &[
-                        ("name", &name),
-                        ("plain", &format!("{name}.{}", plan.target)),
+                        ("name", &old_display),
+                        ("plain", &format!("{old_display}.{}", plan.target)),
                     ],
                 )
             } else {
-                tr("rename.stillNamed", &[("name", &base_name(&folder))])
+                tr(
+                    "autoConvert.folderStillNamed",
+                    &[("name", &base_name(&restored_dir))],
+                )
             };
             notify(app, Tone::Warning, &tr(title, &[]), &body);
             return;
         }
+        let folder = rename_back(&event.new, &plan.settled_path);
         if plan.modifiers.auto_watch {
             self.handle_auto_watch_folder(app, event, &plan, &folder, &name, &upper);
             return;
@@ -605,65 +621,61 @@ impl RenameConvert {
         upper: &str,
     ) {
         if folder != plan.settled_path {
+            let body = if plan.settled_path.exists() {
+                tr(
+                    "autoConvert.folderCollisionBody",
+                    &[("name", name), ("current", &base_name(folder))],
+                )
+            } else {
+                tr(
+                    "autoConvert.folderStillNamed",
+                    &[("name", &base_name(folder))],
+                )
+            };
+            notify(app, Tone::Warning, &format!("{name} → {upper}"), &body);
+            return;
+        }
+        if plan.modifiers.max_size.is_some()
+            && (!self.writes(&AssetFamily::Image, &plan.target)
+                || self
+                    .registry
+                    .needs_ffmpeg(&AssetFamily::Image, &plan.target))
+        {
             notify(
                 app,
                 Tone::Warning,
-                &format!("{name} → {upper}"),
-                &tr("rename.stillNamed", &[("name", &base_name(folder))]),
+                &tr("rename.sizePicturesTitle", &[]),
+                &tr("rename.sizePicturesBody", &[]),
             );
             return;
         }
-        let mut options = serde_json::Map::new();
-        if let Some(max_px) = plan.modifiers.max_size {
-            if self.registry.resolve_family(&plan.target) != AssetFamily::Image
-                || self
-                    .registry
-                    .needs_ffmpeg(&AssetFamily::Image, &plan.target)
-            {
-                notify(
-                    app,
-                    Tone::Warning,
-                    &tr("rename.sizePicturesTitle", &[]),
-                    &tr("rename.sizePicturesBody", &[]),
-                );
-                return;
-            }
-            options.insert("resize_mode".into(), "fit_box".into());
-            options.insert("resize_width".into(), max_px.into());
-            options.insert("resize_height".into(), max_px.into());
-        }
 
         let watch_state = crate::watch_folders::state(app);
-        if event.old != *folder && crate::watch_folders::is_watched_path(&event.old) {
-            watch_state.on_directory_renamed(app, &event.old, folder);
-        }
         if !watch_state.enabled.load(Ordering::Relaxed) {
             let _ = watch_state.set_enabled(app, true);
         }
         let recycle_original = !self.should_keep_original(plan.modifiers.keep_original);
-        let rule = crate::settings::WatchFolderRule {
-            id: String::new(),
-            enabled: true,
-            path: folder.to_string_lossy().into_owned(),
-            dir_id: None,
-            target_format: plan.target.clone(),
+        match watch_state.upsert_from_explorer(
+            app,
+            Some(&event.old),
+            folder,
+            &plan.target,
             recycle_original,
-            overwrite: false,
-            allow_large: false,
-            options,
-        };
-        match watch_state.upsert_rule(app, rule, true) {
+            plan.modifiers.max_size,
+        ) {
             Ok(saved_rule) => {
-                let needs_ff = [AssetFamily::Video, AssetFamily::Audio]
-                    .iter()
-                    .any(|fam| self.registry.needs_ffmpeg(fam, &saved_rule.target_format));
-                if needs_ff && crate::core::handlers::video::ffmpeg::locate().is_none() {
+                if watch_state.target_may_need_ffmpeg(&saved_rule.target_format)
+                    && crate::core::handlers::video::ffmpeg::locate().is_none()
+                {
                     crate::tray::open_settings(app, "video");
                 }
                 notify(
                     app,
                     Tone::Success,
-                    &tr("autoConvert.startedTitle", &[]),
+                    &tr(
+                        "autoConvert.startedTitle",
+                        &[("name", name), ("format", upper)],
+                    ),
                     &tr(
                         "autoConvert.startedBody",
                         &[("name", name), ("format", upper)],
@@ -1355,10 +1367,29 @@ impl RenameConvert {
 /// `Album.webp+`: the options window is for single files, so the folder
 /// gets its name back and nothing is converted, instead of converting every
 /// file with the standard settings without asking.
+fn is_directory_rename_target(new_path: &Path) -> bool {
+    new_path.is_dir()
+        || (!new_path.is_file()
+            && new_path
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_lowercase()
+                .contains("\\$recycle.bin\\"))
+}
+
 fn folder_refusal(plan: &rule::FolderConvert) -> Option<(&'static str, &'static str)> {
-    plan.modifiers
-        .ask_options
-        .then_some(("rename.folderOptionsTitle", "rename.folderOptionsBody"))
+    if plan.modifiers.ask_options {
+        return Some(("rename.folderOptionsTitle", "rename.folderOptionsBody"));
+    }
+    if plan
+        .settled_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(rule::is_reserved_dos_name)
+    {
+        return Some(("rename.cantConvert", "autoConvert.errSystemFolder"));
+    }
+    None
 }
 
 /// The job as the `+` window confirmed it. Pressing Convert is the consent
@@ -1780,6 +1811,17 @@ fn decision_notice(
                 ])
             };
             Some((tr("rename.cantConvert", &[]), body))
+        }
+        Decision::FolderOnlyWatch => {
+            let body = if restored {
+                tr("autoConvert.bangFoldersBody", &[("name", &base_name(old))])
+            } else {
+                join_sentences(&[
+                    tr("autoConvert.bangFoldersOnly", &[]),
+                    tr("rename.stillNamed", &[("name", &base_name(new))]),
+                ])
+            };
+            Some((tr("autoConvert.bangFoldersTitle", &[]), body))
         }
         Decision::Ignore | Decision::Restore | Decision::Convert { .. } => None,
     }
@@ -2394,7 +2436,45 @@ mod tests {
         rc.quick_cancel(&id);
         assert_eq!(std::fs::read(&cur).unwrap(), b"foreign replacement");
         assert!(!old.exists());
-        assert!(!rc.in_flight.lock().unwrap().contains(&cur));
+        assert!(rc.in_flight.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn claim_normalizes_casing_slashes_and_verbatim_prefix() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let first = rc.claim(Path::new(r"\\?\C:\Drop\Photo.PNG")).expect("free");
+        assert!(
+            rc.claim(Path::new("c:/drop/photo.png")).is_none(),
+            "same Windows file under normalized spelling must be claimed"
+        );
+        drop(first);
+        assert!(rc.claim(Path::new("c:/drop/photo.png")).is_some());
+    }
+
+    #[test]
+    fn reserved_dos_folder_and_file_bang_have_clear_refusal_cards() {
+        crate::i18n::set("en");
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let plan = rule::decide_folder(
+            Path::new("C:/a/New folder"),
+            Path::new("C:/a/CON.webp!"),
+            |id| rc.writable(id),
+        )
+        .expect("parsed plan");
+        assert!(
+            folder_refusal(&plan).is_some(),
+            "CON folder must be refused"
+        );
+
+        let (title, body) = decision_notice(
+            &Decision::FolderOnlyWatch,
+            Path::new("C:/a/photo.png"),
+            Path::new("C:/a/photo.webp!"),
+            true,
+        )
+        .expect("file bang card");
+        assert!(!title.is_empty() && !title.contains("{{"));
+        assert!(body.contains("photo.png"), "{body}");
     }
 
     /// A `photo.png` → `photo.webp+` job, admitted (identity taken).

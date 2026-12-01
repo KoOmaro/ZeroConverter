@@ -29,8 +29,44 @@ pub struct Modifiers {
 
 impl Modifiers {
     pub fn any(&self) -> bool {
-        self.ask_options || self.keep_original || self.max_size.is_some()
+        self.ask_options || self.keep_original || self.auto_watch || self.max_size.is_some()
     }
+}
+
+/// True when `name` (or its stem before `.`) is a reserved Windows DOS device
+/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`).
+pub fn is_reserved_dos_name(name: &str) -> bool {
+    let trimmed = name.trim_matches([' ', '.']);
+    let base = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches(' ');
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn peel_modifiers(name: &str, allow_any_size: bool) -> (&str, Modifiers) {
@@ -116,6 +152,9 @@ pub enum Decision {
     /// Only marks were added and there is nothing to do (`photo.png&`): put
     /// the old name back.
     Restore,
+    /// `!` (`WATCH_SUFFIX`) was used on a single file (`photo.webp!`,
+    /// `photo.png!`): put the old name back and explain that `!` is for folders.
+    FolderOnlyWatch,
 }
 
 /// A folder renamed by adding a format:
@@ -231,6 +270,10 @@ pub fn decide(
     let hidden = (!modifiers.any())
         .then(|| parse_hidden_ext(old, new, new_name, &known))
         .flatten();
+    let hidden_watch = hidden.as_ref().is_some_and(|h| h.modifiers.auto_watch);
+    if modifiers.auto_watch || hidden_watch {
+        return Decision::FolderOnlyWatch;
+    }
     let hidden_marked = hidden.as_ref().is_some_and(|h| h.modifiers.any());
     let mp4_audio = is_mp4_to_m4a(&old_ext, &new_ext);
     let meant_conversion = ((!same_format(&old_ext, &new_ext) || mp4_audio)
@@ -997,7 +1040,43 @@ mod tests {
         assert!(check("C:/a/one.png", "C:/a/one.webp"));
         assert!(check("C:/a/one.png", "C:/a/two.webp"));
         assert!(check("C:/a/one.png", "C:/a/one.png@512"));
+        assert!(check("C:/a/one.png", "C:/a/one.png!"));
         assert!(check("C:/a/one.png", "C:/a/one.webp.png"));
         assert!(check("C:/v/clip.mp4", "C:/v/clip.m4a"));
+    }
+
+    #[test]
+    fn bang_on_single_file_is_refused_with_folder_only_watch() {
+        assert_eq!(
+            d_ok("C:/a/photo.png", "C:/a/photo.webp!", "png"),
+            Decision::FolderOnlyWatch
+        );
+        assert_eq!(
+            d_ok("C:/a/photo.png", "C:/a/photo.png!", "png"),
+            Decision::FolderOnlyWatch
+        );
+        assert_eq!(
+            d_ok("C:/a/photo.png", "C:/a/photo.webp!.png", "png"),
+            Decision::FolderOnlyWatch
+        );
+        // Non-media extensions and `!` inside a stem stay untouched.
+        assert_eq!(
+            d_ok("C:/a/notes.txt", "C:/a/notes.txt!", "png"),
+            Decision::Ignore
+        );
+        assert_eq!(
+            d_ok("C:/a/photo.png", "C:/a/excited!.png", "png"),
+            Decision::Ignore
+        );
+    }
+
+    #[test]
+    fn reserved_dos_names_are_detected() {
+        for bad in ["CON", "con", "NUL ", "aux.txt", "COM1", "lpt9"] {
+            assert!(is_reserved_dos_name(bad), "{bad}");
+        }
+        for ok in ["Convert", "Icons", "COM10", "NullSet", "A"] {
+            assert!(!is_reserved_dos_name(ok), "{ok}");
+        }
     }
 }

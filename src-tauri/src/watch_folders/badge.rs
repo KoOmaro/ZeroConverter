@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 
 const MARKER: &str = "; Managed by ZeroConverter";
 const DESKTOP_INI: &str = "desktop.ini";
+const ICO_VERSION: &str = "v1";
 
-/// Ensures `<icon_dir>/zc-watch-<format>.ico` exists and applies (or removes)
+/// Ensures `<icon_dir>/zc-watch-v1-<format>.ico` exists and applies (or removes)
 /// the Explorer folder badge and hover tooltip on `folder`.
 pub fn sync_folder_badge(
     folder: &Path,
@@ -37,22 +38,28 @@ pub fn sync_folder_badge(
             }
         }
         None => {
-            let _ = remove_desktop_ini(folder);
+            let _ = remove_desktop_ini(folder, false);
         }
     }
 }
 
-/// Removes ZeroConverter-managed `desktop.ini` badges from all configured rules
-/// (used when disabling badges or uninstalling).
-pub fn remove_all_badges<'a>(paths: impl IntoIterator<Item = &'a Path>) {
+/// Removes ZeroConverter-managed `desktop.ini` badges from all configured rules.
+/// Set `flush` to `true` when called from short-lived `--unregister-menu` exit.
+pub fn remove_all_badges<'a>(paths: impl IntoIterator<Item = &'a Path>, flush: bool) {
     for folder in paths {
         if folder.is_dir() {
-            let _ = remove_desktop_ini(folder);
+            let _ = remove_desktop_ini(folder, flush);
         }
     }
 }
 
-/// Builds `<icon_dir>/zc-watch-<sanitized_format>.ico` if not already present.
+/// Notifies Windows Explorer of a finished watch-folder conversion without the
+/// 1.5s delayed `SHCNE_RENAMEITEM` resend used by inline `F2` renames.
+pub fn notify_watch_output(final_path: &Path, recycled_input: Option<&Path>) {
+    platform::notify_watch_output(final_path, recycled_input);
+}
+
+/// Builds `<icon_dir>/zc-watch-v1-<sanitized_format>.ico` if not already present.
 pub fn ensure_format_ico(icon_dir: &Path, format_id: &str) -> Result<PathBuf, String> {
     let clean: String = format_id
         .chars()
@@ -62,13 +69,14 @@ pub fn ensure_format_ico(icon_dir: &Path, format_id: &str) -> Result<PathBuf, St
         .to_ascii_lowercase();
     let tag = if clean.is_empty() { "out" } else { &clean };
     std::fs::create_dir_all(icon_dir).map_err(|e| e.to_string())?;
-    let ico_path = icon_dir.join(format!("zc-watch-{tag}.ico"));
+    let ico_path = icon_dir.join(format!("zc-watch-{ICO_VERSION}-{tag}.ico"));
     if ico_path.is_file() {
         return Ok(ico_path);
     }
     let bytes = build_badged_folder_ico(&tag.to_ascii_uppercase())?;
     zero_fs::write_atomic(&ico_path, &bytes, zero_fs::SyncPolicy::Disposable)
         .map_err(|e| e.to_string())?;
+    super::state::record_self_produced(&ico_path, &ico_path);
     Ok(ico_path)
 }
 
@@ -114,14 +122,25 @@ pub fn apply_desktop_ini(folder: &Path, ico_path: &Path, info_tip: &str) -> Resu
         "{MARKER}\r\n[.ShellClassInfo]\r\nIconResource={},0\r\nInfoTip={clean_tip}\r\n",
         ico_path.display()
     );
+    let encoded = encode_utf16le_bom(&content);
+    // Skip redundant writes and SHChangeNotify storms when nothing changed.
+    if std::fs::read(&ini_path).ok().as_deref() == Some(encoded.as_slice())
+        && platform::has_badge_attributes(&ini_path, folder)
+    {
+        return Ok(true);
+    }
     platform::unprotect_ini(&ini_path);
-    std::fs::write(&ini_path, encode_utf16le_bom(&content)).map_err(|e| e.to_string())?;
+    // Remove first + toggle folder READONLY off-then-on so Explorer's CFSFolder
+    // desktop.ini cache observes a directory mtime & attribute change on format switch.
+    let _ = std::fs::remove_file(&ini_path);
+    platform::clear_folder_mark(folder);
+    std::fs::write(&ini_path, encoded).map_err(|e| e.to_string())?;
     platform::protect_ini_and_mark_folder(&ini_path, folder);
-    platform::notify_folder_icon_changed(folder);
+    platform::notify_folder_icon_changed(folder, false);
     Ok(true)
 }
 
-pub fn remove_desktop_ini(folder: &Path) -> Result<bool, String> {
+pub fn remove_desktop_ini(folder: &Path, flush: bool) -> Result<bool, String> {
     let ini_path = folder.join(DESKTOP_INI);
     if !ini_path.exists() {
         return Ok(false);
@@ -132,7 +151,7 @@ pub fn remove_desktop_ini(folder: &Path) -> Result<bool, String> {
     platform::unprotect_ini(&ini_path);
     let _ = std::fs::remove_file(&ini_path);
     platform::clear_folder_mark(folder);
-    platform::notify_folder_icon_changed(folder);
+    platform::notify_folder_icon_changed(folder, flush);
     Ok(true)
 }
 
@@ -531,11 +550,26 @@ mod platform {
     };
     #[cfg(not(test))]
     use windows_sys::Win32::UI::Shell::{
-        SHChangeNotify, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_PATHW,
+        SHChangeNotify, SHCNE_CREATE, SHCNE_DELETE, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNF_FLUSH,
+        SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
     };
 
     fn wide(p: &Path) -> Vec<u16> {
         p.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    pub fn has_badge_attributes(ini: &Path, folder: &Path) -> bool {
+        let ini_w = wide(ini);
+        let dir_w = wide(folder);
+        unsafe {
+            let ia = GetFileAttributesW(ini_w.as_ptr());
+            let da = GetFileAttributesW(dir_w.as_ptr());
+            ia != INVALID_FILE_ATTRIBUTES
+                && da != INVALID_FILE_ATTRIBUTES
+                && (ia & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
+                    == (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+                && (da & FILE_ATTRIBUTE_READONLY) != 0
+        }
     }
 
     pub fn unprotect_ini(ini: &Path) {
@@ -543,7 +577,16 @@ mod platform {
         unsafe {
             let attrs = GetFileAttributesW(w.as_ptr());
             if attrs != INVALID_FILE_ATTRIBUTES {
-                SetFileAttributesW(w.as_ptr(), FILE_ATTRIBUTE_NORMAL);
+                let cleared = attrs
+                    & !(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+                SetFileAttributesW(
+                    w.as_ptr(),
+                    if cleared == 0 {
+                        FILE_ATTRIBUTE_NORMAL
+                    } else {
+                        cleared
+                    },
+                );
             }
         }
     }
@@ -587,12 +630,18 @@ mod platform {
     }
 
     #[cfg(not(test))]
-    pub fn notify_folder_icon_changed(folder: &Path) {
+    pub fn notify_folder_icon_changed(folder: &Path, flush: bool) {
+        let flags = SHCNF_PATHW
+            | if flush {
+                SHCNF_FLUSH
+            } else {
+                SHCNF_FLUSHNOWAIT
+            };
         let w = wide(folder);
         unsafe {
             SHChangeNotify(
                 SHCNE_UPDATEITEM as i32,
-                SHCNF_PATHW,
+                flags,
                 w.as_ptr().cast(),
                 std::ptr::null(),
             );
@@ -600,7 +649,7 @@ mod platform {
                 let pw = wide(parent);
                 SHChangeNotify(
                     SHCNE_UPDATEDIR as i32,
-                    SHCNF_PATHW,
+                    flags,
                     pw.as_ptr().cast(),
                     std::ptr::null(),
                 );
@@ -609,16 +658,55 @@ mod platform {
     }
 
     #[cfg(test)]
-    pub fn notify_folder_icon_changed(_folder: &Path) {}
+    pub fn notify_folder_icon_changed(_folder: &Path, _flush: bool) {}
+
+    #[cfg(not(test))]
+    pub fn notify_watch_output(final_path: &Path, recycled_input: Option<&Path>) {
+        let flags = SHCNF_PATHW | SHCNF_FLUSHNOWAIT;
+        unsafe {
+            if let Some(old) = recycled_input {
+                let ow = wide(old);
+                SHChangeNotify(
+                    SHCNE_DELETE as i32,
+                    flags,
+                    ow.as_ptr().cast(),
+                    std::ptr::null(),
+                );
+            }
+            let fw = wide(final_path);
+            SHChangeNotify(
+                SHCNE_CREATE as i32,
+                flags,
+                fw.as_ptr().cast(),
+                std::ptr::null(),
+            );
+            if let Some(parent) = final_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let pw = wide(parent);
+                SHChangeNotify(
+                    SHCNE_UPDATEDIR as i32,
+                    flags,
+                    pw.as_ptr().cast(),
+                    std::ptr::null(),
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn notify_watch_output(_final_path: &Path, _recycled_input: Option<&Path>) {}
 }
 
 #[cfg(not(windows))]
 mod platform {
     use std::path::Path;
+    pub fn has_badge_attributes(_ini: &Path, _folder: &Path) -> bool {
+        false
+    }
     pub fn unprotect_ini(_ini: &Path) {}
     pub fn protect_ini_and_mark_folder(_ini: &Path, _folder: &Path) {}
     pub fn clear_folder_mark(_folder: &Path) {}
-    pub fn notify_folder_icon_changed(_folder: &Path) {}
+    pub fn notify_folder_icon_changed(_folder: &Path, _flush: bool) {}
+    pub fn notify_watch_output(_final_path: &Path, _recycled_input: Option<&Path>) {}
 }
 
 #[cfg(test)]
@@ -651,17 +739,17 @@ mod tests {
         let ini_path = folder.join(DESKTOP_INI);
         assert!(ini_path.is_file());
         let text = decode_ini_text(&std::fs::read(&ini_path).unwrap());
-        assert!(text.contains("zc-watch-webp.ico"));
+        assert!(text.contains("zc-watch-v1-webp.ico"));
         assert!(text.contains("ZeroConverter: WEBP"));
 
-        // 2. Switch format -> updates icon path to zc-watch-png.ico
+        // 2. Switch format -> updates icon path to zc-watch-v1-png.ico
         let ico_png = ensure_format_ico(icons.path(), "png").unwrap();
         assert!(apply_desktop_ini(&folder, &ico_png, "ZeroConverter: PNG").unwrap());
         let text2 = decode_ini_text(&std::fs::read(&ini_path).unwrap());
-        assert!(text2.contains("zc-watch-png.ico"));
+        assert!(text2.contains("zc-watch-v1-png.ico"));
 
         // 3. Remove badge -> deletes ZeroConverter's desktop.ini cleanly
-        assert!(remove_desktop_ini(&folder).unwrap());
+        assert!(remove_desktop_ini(&folder, false).unwrap());
         assert!(!ini_path.exists());
 
         // 4. User's own custom desktop.ini is never overwritten or deleted
@@ -671,7 +759,7 @@ mod tests {
         )
         .unwrap();
         assert!(!apply_desktop_ini(&folder, &ico_png, "ZeroConverter: PNG").unwrap());
-        assert!(!remove_desktop_ini(&folder).unwrap());
+        assert!(!remove_desktop_ini(&folder, false).unwrap());
         assert!(ini_path.is_file());
     }
 }
