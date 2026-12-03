@@ -15,6 +15,10 @@ use image::{ColorType, ImageEncoder, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 
 const MARKER: &str = "; Managed by ZeroConverter";
+/// Remembers, inside our own `desktop.ini`, whether the folder was read-only
+/// before the badge (Explorer needs the flag to show it), so removing the
+/// badge gives the folder back exactly as it was.
+const WAS_READONLY: &str = "; zc-folder-was-readonly=1";
 const DESKTOP_INI: &str = "desktop.ini";
 const ICO_VERSION: &str = "v1";
 
@@ -118,8 +122,19 @@ pub fn apply_desktop_ini(folder: &Path, ico_path: &Path, info_tip: &str) -> Resu
         .chars()
         .filter(|c| *c != '\r' && *c != '\n')
         .collect();
+    // Our own ini already says what the folder was; otherwise it is what
+    // the folder is now.
+    let was_readonly = match std::fs::read(&ini_path) {
+        Ok(bytes) => decode_ini_text(&bytes).contains(WAS_READONLY),
+        Err(_) => platform::folder_is_readonly(folder),
+    };
+    let remember = if was_readonly {
+        format!("{WAS_READONLY}\r\n")
+    } else {
+        String::new()
+    };
     let content = format!(
-        "{MARKER}\r\n[.ShellClassInfo]\r\nIconResource={},0\r\nInfoTip={clean_tip}\r\n",
+        "{MARKER}\r\n{remember}[.ShellClassInfo]\r\nIconResource={},0\r\nInfoTip={clean_tip}\r\n",
         ico_path.display()
     );
     let encoded = encode_utf16le_bom(&content);
@@ -145,12 +160,19 @@ pub fn remove_desktop_ini(folder: &Path, flush: bool) -> Result<bool, String> {
     if !ini_path.exists() {
         return Ok(false);
     }
-    if !can_manage_ini(&ini_path) {
+    let Ok(bytes) = std::fs::read(&ini_path) else {
+        return Ok(false);
+    };
+    let text = decode_ini_text(&bytes);
+    if !text.contains(MARKER) {
         return Ok(false);
     }
     platform::unprotect_ini(&ini_path);
     let _ = std::fs::remove_file(&ini_path);
-    platform::clear_folder_mark(folder);
+    // A folder that was read-only before the badge stays read-only.
+    if !text.contains(WAS_READONLY) {
+        platform::clear_folder_mark(folder);
+    }
     platform::notify_folder_icon_changed(folder, flush);
     Ok(true)
 }
@@ -558,6 +580,11 @@ mod platform {
         p.as_os_str().encode_wide().chain(Some(0)).collect()
     }
 
+    pub fn folder_is_readonly(folder: &Path) -> bool {
+        let attrs = unsafe { GetFileAttributesW(wide(folder).as_ptr()) };
+        attrs != INVALID_FILE_ATTRIBUTES && attrs & FILE_ATTRIBUTE_READONLY != 0
+    }
+
     pub fn has_badge_attributes(ini: &Path, folder: &Path) -> bool {
         let ini_w = wide(ini);
         let dir_w = wide(folder);
@@ -702,6 +729,9 @@ mod platform {
     pub fn has_badge_attributes(_ini: &Path, _folder: &Path) -> bool {
         false
     }
+    pub fn folder_is_readonly(_folder: &Path) -> bool {
+        false
+    }
     pub fn unprotect_ini(_ini: &Path) {}
     pub fn protect_ini_and_mark_folder(_ini: &Path, _folder: &Path) {}
     pub fn clear_folder_mark(_folder: &Path) {}
@@ -761,5 +791,47 @@ mod tests {
         assert!(!apply_desktop_ini(&folder, &ico_png, "ZeroConverter: PNG").unwrap());
         assert!(!remove_desktop_ini(&folder, false).unwrap());
         assert!(ini_path.is_file());
+    }
+
+    /// A folder the user had made read-only keeps that flag after the badge
+    /// comes off (it used to be cleared every time); one that was not
+    /// read-only is given back without it.
+    #[cfg(windows)]
+    #[test]
+    fn removing_a_badge_restores_the_folders_own_read_only_flag() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            SetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let icons = tempfile::tempdir().unwrap();
+        let ico = ensure_format_ico(icons.path(), "webp").unwrap();
+
+        let ro = dir.path().join("WasReadOnly");
+        std::fs::create_dir_all(&ro).unwrap();
+        let w: Vec<u16> = ro.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            SetFileAttributesW(
+                w.as_ptr(),
+                FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY,
+            )
+        };
+        assert!(platform::folder_is_readonly(&ro));
+        assert!(apply_desktop_ini(&ro, &ico, "ZeroConverter: WEBP").unwrap());
+        // Re-applying (a format change) must not forget it either.
+        let ico_png = ensure_format_ico(icons.path(), "png").unwrap();
+        assert!(apply_desktop_ini(&ro, &ico_png, "ZeroConverter: PNG").unwrap());
+        assert!(remove_desktop_ini(&ro, false).unwrap());
+        assert!(
+            platform::folder_is_readonly(&ro),
+            "user's read-only flag kept"
+        );
+
+        let plain = dir.path().join("Plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(apply_desktop_ini(&plain, &ico, "ZeroConverter: WEBP").unwrap());
+        assert!(platform::folder_is_readonly(&plain), "badge needs the flag");
+        assert!(remove_desktop_ini(&plain, false).unwrap());
+        assert!(!platform::folder_is_readonly(&plain));
     }
 }

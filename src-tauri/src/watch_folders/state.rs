@@ -100,6 +100,11 @@ pub enum Seen {
 pub struct WatchStateStore {
     /// Keyed by `rule_id`, then normalized lowercase filename within the folder.
     pub rules: HashMap<String, HashMap<String, StampEntry>>,
+    /// Folders whose rule was removed while they were out of reach (a USB
+    /// drive that was out, a share that was down): their badge comes off
+    /// when they are back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_badge_cleanup: Vec<String>,
 }
 
 impl WatchStateStore {

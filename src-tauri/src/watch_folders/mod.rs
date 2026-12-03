@@ -546,6 +546,7 @@ impl WatchFolders {
                 this_init.load_rules(&app_init);
                 this_init.set_ready();
                 this_init.reconcile_watchers_and_badges(Some(&app_init));
+                this_init.clean_pending_badges();
                 crate::tray::refresh(&app_init);
                 emit_changed(&app_init);
             });
@@ -603,6 +604,69 @@ impl WatchFolders {
         crate::settings::save(app, |s| {
             s.watch_folders = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
         })
+    }
+
+    /// Takes a removed rule's badge off its folder, or, when the folder is
+    /// out of reach (a USB drive that is out, a share that is down),
+    /// remembers to do it once the folder is back.
+    fn strip_badge_or_remember(&self, folder: &Path) {
+        if folder.is_dir() {
+            let _ = badge::remove_desktop_ini(folder, false);
+            return;
+        }
+        let key = norm_path_key(&folder.to_string_lossy());
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        if store
+            .pending_badge_cleanup
+            .iter()
+            .any(|p| norm_path_key(p) == key)
+        {
+            return;
+        }
+        store
+            .pending_badge_cleanup
+            .push(folder.to_string_lossy().into_owned());
+        if let Some(sf) = self.state_file_path() {
+            store.save(&sf);
+        }
+    }
+
+    /// Removes badges left on folders that were offline when their rule
+    /// went away, for those that are back. A folder a rule watches again
+    /// keeps its badge.
+    fn clean_pending_badges(&self) {
+        let pending = {
+            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            if store.pending_badge_cleanup.is_empty() {
+                return;
+            }
+            store.pending_badge_cleanup.clone()
+        };
+        let watched: HashSet<String> = self
+            .rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|r| norm_path_key(&r.path))
+            .collect();
+        let mut done: Vec<String> = Vec::new();
+        for p in pending {
+            let folder = PathBuf::from(&p);
+            if watched.contains(&norm_path_key(&p)) {
+                done.push(p);
+            } else if folder.is_dir() {
+                let _ = badge::remove_desktop_ini(&folder, false);
+                done.push(p);
+            }
+        }
+        if done.is_empty() {
+            return;
+        }
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.pending_badge_cleanup.retain(|p| !done.contains(p));
+        if let Some(sf) = self.state_file_path() {
+            store.save(&sf);
+        }
     }
 
     pub fn has_rules(&self) -> bool {
@@ -815,9 +879,7 @@ impl WatchFolders {
             });
         }
         if let Some(old_folder) = old_badge_to_strip {
-            if old_folder.is_dir() {
-                let _ = badge::remove_desktop_ini(&old_folder, false);
-            }
+            self.strip_badge_or_remember(&old_folder);
         }
 
         if clear_all_stamps || clear_non_conv || clear_large {
@@ -1030,7 +1092,7 @@ impl WatchFolders {
             }
         }
         if let Some(folder) = removed_path {
-            let _ = badge::remove_desktop_ini(&folder, false);
+            self.strip_badge_or_remember(&folder);
         }
         let saved = self.persist_rules(app);
         crate::tray::refresh(app);
@@ -1176,9 +1238,7 @@ impl WatchFolders {
             }
         }
         for p in badges_to_strip {
-            if p.is_dir() {
-                let _ = badge::remove_desktop_ini(&p, false);
-            }
+            self.strip_badge_or_remember(&p);
         }
 
         let _ = self.persist_rules(app);
@@ -1348,6 +1408,7 @@ impl WatchFolders {
     ) {
         let mut auto_paused_name: Option<String> = None;
         let mut new_gen: Option<u64> = None;
+        let mut any_back = false;
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -1358,6 +1419,9 @@ impl WatchFolders {
                 return;
             }
             st.watching = watching;
+            if watching {
+                any_back = true;
+            }
             if replaced_or_deleted {
                 st.missing_paused = true;
                 st.watching_thread_gen = None;
@@ -1385,6 +1449,9 @@ impl WatchFolders {
         if auto_paused_name.is_some() {
             let _ = self.persist_rules(app);
             crate::tray::refresh(app);
+        }
+        if any_back {
+            self.clean_pending_badges();
         }
         emit_changed(app);
         if let Some(name) = auto_paused_name {
@@ -3050,5 +3117,40 @@ mod tests {
         );
         let enabled: Vec<bool> = rules.iter().map(|r| r.enabled).collect();
         assert_eq!(enabled, [false, true, false]);
+    }
+
+    /// A rule removed while its folder was out of reach (USB drive out)
+    /// leaves a note; the badge comes off when the folder is back, unless a
+    /// rule watches that folder again.
+    #[test]
+    fn a_badge_left_on_an_offline_folder_is_removed_when_it_is_back() {
+        let (wf, _data) = test_harness();
+        let dir = tempfile::tempdir().unwrap();
+        let icons = tempfile::tempdir().unwrap();
+        let ico = badge::ensure_format_ico(icons.path(), "webp").unwrap();
+        let away = dir.path().join("OnTheStick");
+        let kept = dir.path().join("WatchedAgain");
+
+        wf.strip_badge_or_remember(&away);
+        wf.strip_badge_or_remember(&kept);
+        wf.strip_badge_or_remember(&away);
+        assert_eq!(wf.store.lock().unwrap().pending_badge_cleanup.len(), 2);
+
+        // Not back yet: nothing happens, the note stays.
+        wf.clean_pending_badges();
+        assert_eq!(wf.store.lock().unwrap().pending_badge_cleanup.len(), 2);
+
+        for folder in [&away, &kept] {
+            std::fs::create_dir_all(folder).unwrap();
+            assert!(badge::apply_desktop_ini(folder, &ico, "ZeroConverter: WEBP").unwrap());
+        }
+        recycling_rule(&wf, "r-again", &kept);
+        wf.clean_pending_badges();
+        assert!(!away.join("desktop.ini").exists(), "stale badge removed");
+        assert!(
+            kept.join("desktop.ini").exists(),
+            "a watched folder keeps it"
+        );
+        assert!(wf.store.lock().unwrap().pending_badge_cleanup.is_empty());
     }
 }
