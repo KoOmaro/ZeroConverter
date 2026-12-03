@@ -187,3 +187,24 @@ export function applyIcoFit256(specs, values, family, target) {
   }
   return next;
 }
+
+/**
+ * The rule to save for a change (`patch`) made while a debounced option save
+ * may still be waiting. Built from the latest rule, and the waiting options
+ * ride along in the same save, so a toggle never writes older options over
+ * newer ones (two saves racing used to do exactly that).
+ */
+export function ruleForSave(base, patch, pendingOptions = null) {
+  return {
+    id: base.id,
+    enabled: base.enabled,
+    path: base.path,
+    dir_id: base.dir_id ?? null,
+    target_format: base.target_format,
+    recycle_original: base.recycle_original,
+    overwrite: base.overwrite,
+    allow_large: base.allow_large,
+    options: pendingOptions ?? base.options ?? {},
+    ...patch,
+  };
+}
