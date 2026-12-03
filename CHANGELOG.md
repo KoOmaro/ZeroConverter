@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+### Fixed
+
+- **Settings dialog layout & header:** clamped the right settings pane (`minmax(0, 1fr)`) so wide descriptions and controls in **Auto-convert** and localized tabs never overflow or clip at the right edge of the dialog.
+- **Settings close button overlap:** moved the section title and close (`×`) button into a dedicated non-scrolling header bar above the settings scroll viewport, removing the floating backdrop box that could overlap switches and controls while scrolling.
+
 ## 0.2.0
 
 ### Added

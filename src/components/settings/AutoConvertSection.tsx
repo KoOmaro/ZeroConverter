@@ -39,7 +39,6 @@ const SLIDER_SAVE_DEBOUNCE_MS = 220;
 interface AutoConvertSectionProps {
   open?: boolean;
   onOpenVideo: () => void;
-  SectionTitle: React.FC<{ children: React.ReactNode }>;
   Row: React.FC<{
     title: string;
     description?: string;
@@ -59,7 +58,6 @@ interface AutoConvertSectionProps {
 export const AutoConvertSection: React.FC<AutoConvertSectionProps> = ({
   open = true,
   onOpenVideo,
-  SectionTitle,
   Row,
   Switch,
 }) => {
@@ -72,8 +70,6 @@ export const AutoConvertSection: React.FC<AutoConvertSectionProps> = ({
 
   return (
     <section>
-      <SectionTitle>{t("settings.autoConvertSection")}</SectionTitle>
-
       <Row
         htmlFor="set-auto-convert"
         title={t("autoConvert.masterTitle")}

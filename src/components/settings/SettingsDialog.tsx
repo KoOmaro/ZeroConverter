@@ -39,7 +39,10 @@ interface SettingsDialogProps {
 export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose, version, request }) => {
   const { t } = useTranslation();
   const ref = useRef<HTMLDialogElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [section, setSection] = useState<SectionId>("general");
+  const [scrolled, setScrolled] = useState(false);
+  const activeSection = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
 
   useEffect(() => {
     const wanted = SECTIONS.find((s) => s.id === request?.section);
@@ -53,6 +56,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose, v
     if (!open && dialog.open) dialog.close();
   }, [open]);
 
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+    setScrolled(false);
+  }, [section, open]);
+
   return (
     <dialog
       ref={ref}
@@ -61,8 +71,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose, v
       className="zc-dialog m-auto h-[min(560px,86vh)] w-[min(820px,92vw)] overflow-hidden rounded-panel border border-border-subtle bg-surface-1 p-0 text-text-primary"
       aria-labelledby="settings-title"
     >
-      <div className="grid h-full grid-cols-[220px_1fr]">
-        <nav className="flex flex-col gap-0.5 border-e border-border-layout bg-rail p-3" aria-label={t("settings.sections")}>
+      <div className="grid h-full w-full grid-cols-[220px_minmax(0,1fr)]">
+        <nav className="flex min-w-0 flex-col gap-0.5 border-e border-border-layout bg-rail p-3" aria-label={t("settings.sections")}>
           <h2 id="settings-title" className="px-2.5 pb-3 pt-1.5 text-[13px] font-semibold text-text-secondary">
             {t("settings.title")}
           </h2>
@@ -84,23 +94,35 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose, v
           ))}
         </nav>
 
-        <div className="relative flex min-h-0 flex-col">
-          <button
-            type="button"
-            onClick={onClose}
-            data-press="icon"
-            className="zc-icon-btn absolute end-4 top-4 z-10 bg-surface-1/85 backdrop-blur-xs"
-            aria-label={t("settings.close")}
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+          <header
+            className={`flex shrink-0 items-center justify-between gap-4 border-b ps-8 pe-4 pb-3.5 pt-4 transition-colors duration-150 ${
+              scrolled ? "border-border-layout" : "border-transparent"
+            }`}
           >
-            <X size={16} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-          <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8 pt-6">
+            <h3 className="min-w-0 flex-1 truncate text-[18px] font-semibold tracking-[-0.01em]">
+              {t(activeSection.labelKey)}
+            </h3>
+            <button
+              type="button"
+              onClick={onClose}
+              data-press="icon"
+              className="zc-icon-btn shrink-0"
+              aria-label={t("settings.close")}
+            >
+              <X size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </header>
+          <div
+            ref={scrollRef}
+            onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 2)}
+            className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-8 pb-8 pt-1.5"
+          >
             {section === "general" && <GeneralSection />}
             {section === "autoConvert" && (
               <AutoConvertSection
                 open={open}
                 onOpenVideo={() => setSection("video")}
-                SectionTitle={SectionTitle}
                 Row={Row}
                 Switch={Switch}
               />
@@ -115,10 +137,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ open, onClose, v
     </dialog>
   );
 };
-
-const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <h3 className="mb-5 text-[18px] font-semibold tracking-[-0.01em]">{children}</h3>
-);
 
 const Row: React.FC<{ title: string; description?: string; control: React.ReactNode; htmlFor?: string; dimmed?: boolean }> = ({
   title,
@@ -174,7 +192,6 @@ const GeneralSection: React.FC = () => {
   const [language, setLanguage] = useState<LanguagePreference>(getLanguagePreference);
   return (
     <section>
-      <SectionTitle>{t("settings.general")}</SectionTitle>
       <Row
         htmlFor="set-language"
         title={t("settings.languageTitle")}
@@ -320,7 +337,6 @@ const VideoSection: React.FC = () => {
 
   return (
     <section>
-      <SectionTitle>{t("settings.videoSection")}</SectionTitle>
       <p className="mb-4 max-w-[60ch] text-[12px] leading-relaxed text-text-tertiary">
         {t("settings.videoIntro")}
       </p>
@@ -421,7 +437,6 @@ const AppearanceSection: React.FC = () => {
   const pick = (theme: ThemeMode) => themeManager.update({ theme });
   return (
     <section>
-      <SectionTitle>{t("settings.appearance")}</SectionTitle>
       <Row
         htmlFor="set-scale"
         title={t("settings.scale")}
@@ -469,10 +484,9 @@ const AppearanceSection: React.FC = () => {
 const NotificationsSection: React.FC = () => {
   const { t } = useTranslation();
   const { prefs, update, preview } = useNotificationPrefs();
-  if (!prefs) return <SectionTitle>{t("settings.notifications")}</SectionTitle>;
+  if (!prefs) return null;
   return (
     <section>
-      <SectionTitle>{t("settings.notifications")}</SectionTitle>
       <Row
         htmlFor="set-notify"
         title={t("settings.notifyTitle")}
@@ -548,7 +562,6 @@ const AboutSection: React.FC<{ version: string }> = ({ version }) => {
           : t("settings.updateCheck");
   return (
   <section>
-    <SectionTitle>{t("settings.about")}</SectionTitle>
     <div className="flex items-center gap-4">
       <img src="/zeroconverter-mark.svg" alt="" width={48} height={48} />
       <div>
