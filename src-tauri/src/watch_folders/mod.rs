@@ -256,6 +256,8 @@ pub struct WatchFolders {
     /// False while `zc-watch-init` loads the saved rules.
     ready: (Mutex<bool>, std::sync::Condvar),
     toggle_lock: Mutex<()>,
+    /// Rules that already opened the FFmpeg settings this session.
+    ffmpeg_prompted: Mutex<HashSet<String>>,
 }
 
 /// What the settle coordinator reports to, on its own thread.
@@ -318,6 +320,7 @@ impl WatchFolders {
             queue_cap,
             ready: (Mutex::new(true), std::sync::Condvar::new()),
             toggle_lock: Mutex::new(()),
+            ffmpeg_prompted: Mutex::new(HashSet::new()),
         })
     }
 
@@ -1436,6 +1439,12 @@ impl WatchFolders {
             let exists = |key: &str| folder.as_ref().is_some_and(|f| f.join(key).exists());
             let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
             match store.classify(&rule.id, &file_key, settled.stamp, exists) {
+                Seen::Same
+                    if store.waits_for_ffmpeg(&rule.id, &file_key)
+                        && crate::core::handlers::video::ffmpeg::locate().is_some() =>
+                {
+                    true
+                }
                 Seen::Same => return,
                 Seen::Renamed { from } => {
                     if store.rename(&rule.id, &from, file_key) {
@@ -1751,6 +1760,10 @@ impl WatchFolders {
                 }
             }
             Err(ref e) if needs_ffmpeg(e) => {
+                // Remembered, so the same video is not tried (and the
+                // FFmpeg page not opened) again and again; tried again once
+                // FFmpeg is installed.
+                self.record_needs_ffmpeg(&live_rule.id, file_key, stamp);
                 if let Some(app) = app {
                     self.record_batch_event(app, &live_rule, |b| b.counts.no_ffmpeg += 1);
                 }
@@ -1919,6 +1932,23 @@ impl WatchFolders {
         }
     }
 
+    fn record_needs_ffmpeg(&self, rule_id: &str, file_key: String, stamp: SourceStamp) {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.insert(
+            rule_id,
+            file_key,
+            state::StampEntry {
+                stamp,
+                kind: StampKind::Failed,
+                meta_only: false,
+                needs_ffmpeg: true,
+            },
+        );
+        if let Some(sf) = self.state_file_path() {
+            store.save(&sf);
+        }
+    }
+
     fn rule_folder(&self, rule_id: &str) -> Option<PathBuf> {
         self.rules
             .lock()
@@ -2018,7 +2048,15 @@ impl WatchFolders {
                         batches.remove(&rid)
                     };
                     if let Some(batch) = ready {
-                        show_watch_batch_card(&app, batch);
+                        // The FFmpeg page opens once per folder per session,
+                        // not after every batch with a video.
+                        let open_video = batch.counts.no_ffmpeg > 0
+                            && this
+                                .ffmpeg_prompted
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(rid.clone());
+                        show_watch_batch_card(&app, batch, open_video);
                     }
                     break;
                 });
@@ -2118,13 +2156,13 @@ fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
-fn show_watch_batch_card(app: &AppHandle, b: WatchBatch) {
+fn show_watch_batch_card(app: &AppHandle, b: WatchBatch, open_video: bool) {
     let total_events =
         b.counts.done + b.counts.failed + b.counts.no_ffmpeg + b.counts.stopped + b.large;
     if total_events == 0 {
         return;
     }
-    if b.counts.no_ffmpeg > 0 {
+    if open_video {
         crate::tray::open_settings(app, "video");
     }
     let elapsed = b.started_at.elapsed();

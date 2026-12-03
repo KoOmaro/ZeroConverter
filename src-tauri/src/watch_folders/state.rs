@@ -184,6 +184,14 @@ impl WatchStateStore {
             })
     }
 
+    /// Skipped earlier because FFmpeg was missing.
+    pub fn waits_for_ffmpeg(&self, rule_id: &str, file_key: &str) -> bool {
+        self.rules
+            .get(rule_id)
+            .and_then(|m| m.get(file_key))
+            .is_some_and(|e| e.needs_ffmpeg)
+    }
+
     pub fn record(&mut self, rule_id: &str, file_key: String, stamp: SourceStamp, kind: StampKind) {
         self.insert(
             rule_id,
@@ -538,5 +546,36 @@ mod tests {
         record_self_produced(&out, &out);
         assert!(is_self_produced(&out, fid, 8));
         assert!(!is_self_produced(&dir.path().join("other.png"), None, 8));
+    }
+
+    /// A video skipped for a missing FFmpeg is remembered (so the FFmpeg
+    /// page does not pop up for it batch after batch) and counts as handled
+    /// only while FFmpeg is still missing.
+    #[test]
+    fn a_file_waiting_for_ffmpeg_is_retried_once_ffmpeg_is_there() {
+        let stamp = SourceStamp {
+            vol: 1,
+            index: 7,
+            size: 10,
+            mtime: 20,
+            sample_hash: 30,
+        };
+        let mut store = WatchStateStore::default();
+        store.insert(
+            "r",
+            "clip.mov".into(),
+            StampEntry {
+                stamp,
+                kind: StampKind::Failed,
+                meta_only: false,
+                needs_ffmpeg: true,
+            },
+        );
+        assert!(store.waits_for_ffmpeg("r", "clip.mov"));
+        assert!(store.handled_by_meta("r", "clip.mov", 10, 20, || true));
+        assert!(!store.handled_by_meta("r", "clip.mov", 10, 20, || false));
+        // Clearing failures ("Convert existing files now") clears it too.
+        assert!(store.clear_non_converted("r"));
+        assert!(!store.waits_for_ffmpeg("r", "clip.mov"));
     }
 }
