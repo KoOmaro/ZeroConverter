@@ -560,6 +560,15 @@ impl WatchFolders {
             });
     }
 
+    /// Writes the rules to the settings file. The copy is taken inside the
+    /// settings lock, so two saves at once can never write an older list
+    /// over a newer one.
+    fn persist_rules(&self, app: &AppHandle) -> Result<(), String> {
+        crate::settings::save(app, |s| {
+            s.watch_folders = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        })
+    }
+
     pub fn has_rules(&self) -> bool {
         !self
             .rules
@@ -787,8 +796,7 @@ impl WatchFolders {
             self.baseline_existing_files(&rule.id, &canonical_dir);
         }
 
-        let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let saved = crate::settings::save(app, |s| s.watch_folders = snapshot);
+        let saved = self.persist_rules(app);
         self.reconcile_watchers_and_badges(Some(app));
         crate::tray::refresh(app);
         emit_changed(app);
@@ -943,8 +951,7 @@ impl WatchFolders {
         if let Some(folder) = removed_path {
             let _ = badge::remove_desktop_ini(&folder, false);
         }
-        let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let saved = crate::settings::save(app, |s| s.watch_folders = snapshot);
+        let saved = self.persist_rules(app);
         crate::tray::refresh(app);
         emit_changed(app);
         saved
@@ -1091,8 +1098,7 @@ impl WatchFolders {
             }
         }
 
-        let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let _ = crate::settings::save(app, |s| s.watch_folders = snapshot);
+        let _ = self.persist_rules(app);
         self.reconcile_watchers_and_badges(Some(app));
         crate::tray::refresh(app);
         emit_changed(app);
@@ -1294,8 +1300,7 @@ impl WatchFolders {
             });
         }
         if auto_paused_name.is_some() {
-            let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let _ = crate::settings::save(app, |s| s.watch_folders = snapshot);
+            let _ = self.persist_rules(app);
             crate::tray::refresh(app);
         }
         emit_changed(app);

@@ -173,12 +173,54 @@ pub fn save(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<(), S
 
 /// Load, change and write the file at `p`, one writer at a time: two saves
 /// at once (a tray click, a window command, the update check) each keep the
-/// other's change. Today every caller runs on the main thread; the lock
-/// keeps that from mattering.
+/// other's change. The change closure runs inside the lock, so a caller that
+/// copies its state there never writes an older copy over a newer one.
 fn save_at(p: &std::path::Path, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    save_with(p, || std::fs::read(p), change)
+}
+
+/// How often a save tries to read a file that exists but cannot be read
+/// now (an antivirus scan, a backup tool), and the wait between tries.
+const READ_TRIES: u32 = 5;
+const READ_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(60);
+
+fn save_with(
+    p: &std::path::Path,
+    read: impl Fn() -> std::io::Result<Vec<u8>>,
+    change: impl FnOnce(&mut Settings),
+) -> Result<(), String> {
     static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one_at_a_time = SAVE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut s = from_read(std::fs::read(p));
+    // Only a missing file starts from defaults. A file that is there but
+    // cannot be read must never be replaced by defaults: that would wipe
+    // every other setting (and all auto-convert folders).
+    let mut last_err = None;
+    let mut current = None;
+    for attempt in 0..READ_TRIES {
+        match read() {
+            Ok(bytes) => {
+                current = Some(Ok(bytes));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                current = Some(Err(e));
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if attempt + 1 < READ_TRIES {
+                    std::thread::sleep(READ_RETRY_WAIT);
+                }
+            }
+        }
+    }
+    let Some(current) = current else {
+        let e = last_err.map_or_else(String::new, |e| e.to_string());
+        return Err(format!(
+            "The settings file could not be read, so nothing was changed. Try again in a moment. ({e})"
+        ));
+    };
+    let mut s = from_read(current);
     change(&mut s);
     let write = || -> std::io::Result<()> {
         if let Some(dir) = p.parent() {
@@ -259,6 +301,49 @@ mod tests {
         let saved = from_read(std::fs::read(&file));
         assert!(!saved.notify, "A's change is kept");
         assert!(!saved.auto_update, "B's change is kept");
+    }
+
+    /// A file that exists but cannot be read right now (locked by an
+    /// antivirus scan) is left as it is: the save fails instead of writing
+    /// defaults over every setting and folder.
+    #[test]
+    fn a_locked_file_is_never_replaced_by_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("app-settings.json");
+        save_at(&file, |s| {
+            s.notify = false;
+            s.watch_folders.push(WatchFolderRule {
+                id: "keep-me".into(),
+                path: r"D:\Inbox".into(),
+                ..WatchFolderRule::default()
+            });
+        })
+        .unwrap();
+        let tries = std::sync::atomic::AtomicU32::new(0);
+        let locked = || {
+            tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        };
+        assert!(save_with(&file, locked, |s| s.auto_update = false).is_err());
+        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), READ_TRIES);
+        let saved = from_read(std::fs::read(&file));
+        assert!(!saved.notify, "other settings kept");
+        assert!(saved.auto_update, "the change was not written");
+        assert_eq!(saved.watch_folders.len(), 1, "folders kept");
+
+        // A lock that lifts within the retries: the save goes through.
+        let n = std::sync::atomic::AtomicU32::new(0);
+        let flaky = || {
+            if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                std::fs::read(&file)
+            }
+        };
+        save_with(&file, flaky, |s| s.auto_update = false).unwrap();
+        let saved = from_read(std::fs::read(&file));
+        assert!(!saved.auto_update);
+        assert_eq!(saved.watch_folders.len(), 1);
     }
 
     #[test]
