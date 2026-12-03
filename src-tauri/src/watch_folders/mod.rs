@@ -253,6 +253,9 @@ pub struct WatchFolders {
     ffmpeg_slots: Slots,
     queue: queue::WorkQueue<WatchTask>,
     queue_cap: usize,
+    /// False while `zc-watch-init` loads the saved rules.
+    ready: (Mutex<bool>, std::sync::Condvar),
+    toggle_lock: Mutex<()>,
 }
 
 /// What the settle coordinator reports to, on its own thread.
@@ -313,6 +316,8 @@ impl WatchFolders {
             ffmpeg_slots: Slots::new(1),
             queue: queue::WorkQueue::new(workers, queue_cap, WORKER_IDLE),
             queue_cap,
+            ready: (Mutex::new(true), std::sync::Condvar::new()),
+            toggle_lock: Mutex::new(()),
         })
     }
 
@@ -514,31 +519,11 @@ impl WatchFolders {
         (out, dirty)
     }
 
+    /// Starts the coordinator, then loads and checks the rules on the
+    /// `zc-watch-init` thread: checking a folder on an offline network drive
+    /// can take many seconds and must never hold up the window or the tray.
     pub fn start(self: &Arc<Self>, app: AppHandle) {
-        let settings = crate::settings::load(&app);
-        self.enabled
-            .store(settings.auto_convert_folders, Ordering::Relaxed);
-        self.folder_badges
-            .store(settings.folder_badges, Ordering::Relaxed);
-
-        let (sanitized, dirty) = self.sanitize_loaded_rules(settings.watch_folders);
-        {
-            let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
-            *rules = sanitized.clone();
-            sync_watched_path_index(&rules);
-            let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
-            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            store.retain_rules(&valid_ids);
-            if dirty {
-                if let Some(sf) = self.state_file_path() {
-                    store.save(&sf);
-                }
-            }
-        }
-        if dirty {
-            let _ = crate::settings::save(&app, |s| s.watch_folders = sanitized);
-        }
-
+        *self.ready.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
         let (tx, rx) = std::sync::mpsc::channel::<RawWatchMsg>();
         let _ = self.raw_tx.set(tx);
 
@@ -552,12 +537,60 @@ impl WatchFolders {
 
         let this_init = Arc::clone(self);
         let app_init = app;
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("zc-watch-init".into())
             .spawn(move || {
+                this_init.load_rules(&app_init);
+                this_init.set_ready();
                 this_init.reconcile_watchers_and_badges(Some(&app_init));
+                crate::tray::refresh(&app_init);
                 emit_changed(&app_init);
             });
+        if spawned.is_err() {
+            self.set_ready();
+        }
+    }
+
+    fn set_ready(&self) {
+        let (flag, cv) = &self.ready;
+        *flag.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+
+    /// Changes to the rules wait until the saved ones are loaded, so a
+    /// folder added in the first seconds is never overwritten by the load.
+    fn wait_ready(&self) {
+        let (flag, cv) = &self.ready;
+        let mut ready = flag.lock().unwrap_or_else(|e| e.into_inner());
+        while !*ready {
+            ready = cv.wait(ready).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn load_rules(&self, app: &AppHandle) {
+        let settings = crate::settings::load(app);
+        self.enabled
+            .store(settings.auto_convert_folders, Ordering::Relaxed);
+        self.folder_badges
+            .store(settings.folder_badges, Ordering::Relaxed);
+
+        let (sanitized, dirty) = self.sanitize_loaded_rules(settings.watch_folders);
+        {
+            let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
+            *rules = sanitized;
+            sync_watched_path_index(&rules);
+            let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
+            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            store.retain_rules(&valid_ids);
+            if dirty {
+                if let Some(sf) = self.state_file_path() {
+                    store.save(&sf);
+                }
+            }
+        }
+        if dirty {
+            let _ = self.persist_rules(app);
+        }
     }
 
     /// Writes the rules to the settings file. The copy is taken inside the
@@ -607,7 +640,17 @@ impl WatchFolders {
             .is_some_and(|fam| self.registry.needs_ffmpeg(&fam, target))
     }
 
+    /// Flips the master switch (the tray item). Runs off the main thread;
+    /// two quick clicks apply one after the other.
+    pub fn toggle_enabled(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
+        self.wait_ready();
+        let _one_at_a_time = self.toggle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let next = !self.enabled.load(Ordering::Relaxed);
+        self.set_enabled(app, next)
+    }
+
     pub fn set_enabled(self: &Arc<Self>, app: &AppHandle, enabled: bool) -> Result<(), String> {
+        self.wait_ready();
         self.enabled.store(enabled, Ordering::Relaxed);
         let res = crate::settings::save(app, |s| s.auto_convert_folders = enabled);
         self.reconcile_watchers_and_badges(Some(app));
@@ -621,6 +664,7 @@ impl WatchFolders {
         app: &AppHandle,
         enabled: bool,
     ) -> Result<(), String> {
+        self.wait_ready();
         self.folder_badges.store(enabled, Ordering::Relaxed);
         let res = crate::settings::save(app, |s| s.folder_badges = enabled);
         self.reconcile_watchers_and_badges(Some(app));
@@ -673,6 +717,7 @@ impl WatchFolders {
         mut rule: WatchFolderRule,
         convert_existing: bool,
     ) -> Result<WatchFolderRule, String> {
+        self.wait_ready();
         let canonical_dir = self.validate_interactive_folder(Path::new(&rule.path))?;
         let target = canonical_ext(&rule.target_format.trim().to_ascii_lowercase());
         if target.is_empty() || !self.rename_convert.writable(&target) {
@@ -827,6 +872,7 @@ impl WatchFolders {
         recycle_original: bool,
         max_size: Option<u32>,
     ) -> Result<WatchFolderRule, String> {
+        self.wait_ready();
         // First relocate any descendant watched subfolders if `renamed_from` was
         // an ancestor directory whose own name also changed (`OldBox` -> `NewBox.webp!`).
         if let Some(old_dir) = renamed_from {
@@ -917,6 +963,7 @@ impl WatchFolders {
     }
 
     pub fn remove_rule(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<(), String> {
+        self.wait_ready();
         let removed_path = {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let pos = rules.iter().position(|r| r.id == id);
@@ -962,6 +1009,7 @@ impl WatchFolders {
     /// preserving `Converted` stamps when `overwrite` is off and the target file
     /// still sits in the folder (preventing duplicate `(2)` outputs).
     pub fn scan_rule_now(&self, rule_id: &str) -> Result<(), String> {
+        self.wait_ready();
         let (folder, target_format, overwrite) = {
             let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let r = rules
@@ -1013,6 +1061,7 @@ impl WatchFolders {
     /// or one of its ancestor directories in Explorer (or pauses and strips
     /// badges if moved into `$Recycle.Bin` or a forbidden system path).
     pub fn on_directory_renamed(self: &Arc<Self>, app: &AppHandle, old: &Path, new: &Path) {
+        self.wait_ready();
         let new_lower = new
             .to_string_lossy()
             .replace('/', "\\")
