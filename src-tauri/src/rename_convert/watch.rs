@@ -333,12 +333,6 @@ impl Watcher {
     }
 }
 
-/// Whether `root` lies on a remote / UNC share (`\\server\share` or `DRIVE_REMOTE`).
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn is_remote_root(root: &str) -> bool {
-    platform::is_remote(root)
-}
-
 #[cfg(windows)]
 mod platform {
     use super::{Rename, WatchEnd, WatchEvent};

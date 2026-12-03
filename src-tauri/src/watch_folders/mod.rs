@@ -25,9 +25,9 @@ use crate::rename_convert::{
     self, apply, needs_ffmpeg, queue, watch, FolderCounts, RenameConvert, Slots,
 };
 use crate::settings::WatchFolderRule;
-use settle::{RawWatchMsg, SettledFile};
+use settle::{DirEntryMeta, RawWatchMsg, SettledFile};
 use state::{
-    file_index_id, is_self_produced, record_self_produced, safe_source_stamp, SourceStamp,
+    file_index_id, is_self_produced, record_self_produced, safe_source_stamp, Seen, SourceStamp,
     StampKind, WatchStateStore,
 };
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,9 @@ use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 
 const MAX_QUEUED_WATCH_JOBS: usize = 2_000;
+/// A file that settles while the conversion queue is full waits this long in
+/// the settle list and is looked at again (never dropped).
+const QUEUE_FULL_RETRY: Duration = Duration::from_secs(2);
 const WORKER_IDLE: Duration = Duration::from_secs(30);
 const BATCH_QUIET_GAP: Duration = Duration::from_millis(800);
 
@@ -249,10 +252,49 @@ pub struct WatchFolders {
     raw_tx: OnceLock<Sender<RawWatchMsg>>,
     ffmpeg_slots: Slots,
     queue: queue::WorkQueue<WatchTask>,
+    queue_cap: usize,
+}
+
+/// What the settle coordinator reports to, on its own thread.
+struct Host {
+    wf: Arc<WatchFolders>,
+    app: AppHandle,
+}
+
+impl settle::SettleHost for Host {
+    fn settled(&self, file: SettledFile) {
+        self.wf.on_file_settled(Some(&self.app), file);
+    }
+
+    fn watch_state(&self, rule_id: String, generation: u64, watching: bool, gone: bool) {
+        self.wf
+            .on_watch_state_changed(&self.app, &rule_id, generation, watching, gone);
+    }
+
+    fn moved(&self, rule_id: String, generation: u64, from: PathBuf, to: PathBuf) {
+        self.wf
+            .on_watch_moved(&self.app, &rule_id, generation, &from, &to);
+    }
+
+    fn already_handled(&self, rule_id: &str, entry: &DirEntryMeta) -> bool {
+        self.wf.already_handled(rule_id, entry)
+    }
+
+    fn has_room(&self) -> bool {
+        self.wf.queue_has_room()
+    }
 }
 
 impl WatchFolders {
     pub fn new(registry: Arc<ConverterRegistry>, rename_convert: Arc<RenameConvert>) -> Arc<Self> {
+        Self::with_queue_cap(registry, rename_convert, MAX_QUEUED_WATCH_JOBS)
+    }
+
+    fn with_queue_cap(
+        registry: Arc<ConverterRegistry>,
+        rename_convert: Arc<RenameConvert>,
+        queue_cap: usize,
+    ) -> Arc<Self> {
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
         Arc::new(Self {
             registry,
@@ -269,8 +311,30 @@ impl WatchFolders {
             reserved_outputs: Arc::new(Mutex::new(HashSet::new())),
             raw_tx: OnceLock::new(),
             ffmpeg_slots: Slots::new(1),
-            queue: queue::WorkQueue::new(workers, MAX_QUEUED_WATCH_JOBS, WORKER_IDLE),
+            queue: queue::WorkQueue::new(workers, queue_cap, WORKER_IDLE),
+            queue_cap,
         })
+    }
+
+    /// Room in the conversion queue: settled files wait (in the settle list)
+    /// while it is half full, so a big folder never overflows it.
+    fn queue_has_room(&self) -> bool {
+        self.queue.len() < self.queue_cap.div_ceil(2)
+    }
+
+    /// Handled before, judged from the directory entry alone (rescans).
+    fn already_handled(&self, rule_id: &str, entry: &DirEntryMeta) -> bool {
+        let ffmpeg_missing = || crate::core::handlers::video::ffmpeg::locate().is_none();
+        self.store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .handled_by_meta(
+                rule_id,
+                &entry.name.to_lowercase(),
+                entry.size,
+                entry.mtime,
+                ffmpeg_missing,
+            )
     }
 
     fn root_token(&self) -> CancellationToken {
@@ -478,22 +542,11 @@ impl WatchFolders {
         let (tx, rx) = std::sync::mpsc::channel::<RawWatchMsg>();
         let _ = self.raw_tx.set(tx);
 
-        let this_settled = Arc::clone(self);
-        let app_settled = app.clone();
-        let this_state = Arc::clone(self);
-        let app_state = app.clone();
-
         settle::spawn_settle_coordinator(
             rx,
-            move |settled| this_settled.on_file_settled(&app_settled, settled),
-            move |rule_id, generation, watching, replaced_or_deleted| {
-                this_state.on_watch_state_changed(
-                    &app_state,
-                    &rule_id,
-                    generation,
-                    watching,
-                    replaced_or_deleted,
-                )
+            Host {
+                wf: Arc::clone(self),
+                app: app.clone(),
             },
         );
 
@@ -1056,35 +1109,30 @@ impl WatchFolders {
         }
     }
 
+    /// Records every file already in `folder` (hidden ones and cloud
+    /// placeholders too, from the directory listing alone: nothing is opened
+    /// or downloaded) so adding a folder never converts what was there.
     fn baseline_existing_files(&self, rule_id: &str, folder: &Path) {
-        let Ok(entries) = std::fs::read_dir(folder) else {
+        let Ok(entries) = settle::list_dir(folder) else {
             return;
         };
-        let mut stamped: Vec<(String, SourceStamp)> = Vec::new();
-        for entry in entries.flatten() {
-            if stamped.len() >= 2_000 {
-                break;
-            }
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if settle::is_ignored_name(name) {
-                continue;
-            }
-            if let Some(stamp) = safe_source_stamp(&path) {
-                stamped.push((name.to_lowercase(), stamp));
-            }
-        }
-        if stamped.is_empty() {
-            return;
-        }
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        for (key, stamp) in stamped {
-            store.record(rule_id, key, stamp, StampKind::Converted);
+        let mut any = false;
+        for e in entries.into_iter().filter(|e| !e.is_dir) {
+            any = true;
+            store.record_existing(
+                rule_id,
+                e.name.to_lowercase(),
+                e.vol,
+                e.index,
+                e.size,
+                e.mtime,
+            );
         }
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
+        if any {
+            if let Some(sf) = self.state_file_path() {
+                store.save(&sf);
+            }
         }
     }
 
@@ -1263,7 +1311,7 @@ impl WatchFolders {
         }
     }
 
-    fn on_file_settled(self: &Arc<Self>, app: &AppHandle, settled: SettledFile) {
+    fn on_file_settled(self: &Arc<Self>, app: Option<&AppHandle>, settled: SettledFile) {
         if self.quitting.load(Ordering::Relaxed) || !self.enabled.load(Ordering::Relaxed) {
             return;
         }
@@ -1296,16 +1344,25 @@ impl WatchFolders {
             .map(canonical_ext)
             .unwrap_or_default();
 
-        // Already processed this exact file stamp?
+        // Handled before: this exact file, or the same file under an old name
+        // (renamed in the folder, hidden, or downloaded from the cloud since).
         let had_stamp = {
-            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            if store.matches(&rule.id, &file_key, settled.stamp) {
-                return;
+            let folder = settled.path.parent().map(Path::to_path_buf);
+            let exists = |key: &str| folder.as_ref().is_some_and(|f| f.join(key).exists());
+            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            match store.classify(&rule.id, &file_key, settled.stamp, exists) {
+                Seen::Same => return,
+                Seen::Renamed { from } => {
+                    if store.rename(&rule.id, &from, file_key) {
+                        if let Some(sf) = self.state_file_path() {
+                            store.save(&sf);
+                        }
+                    }
+                    return;
+                }
+                Seen::Changed => true,
+                Seen::New => false,
             }
-            store
-                .rules
-                .get(&rule.id)
-                .is_some_and(|m| m.contains_key(&file_key))
         };
 
         let content = match sniff_file(&settled.path) {
@@ -1322,7 +1379,9 @@ impl WatchFolders {
                         .can_route(&input_ext, &rule.target_format)
                 {
                     self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::Failed);
-                    self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
+                    if let Some(app) = app {
+                        self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
+                    }
                 }
                 return;
             }
@@ -1360,7 +1419,9 @@ impl WatchFolders {
 
         if !rule.allow_large && large_input(&settled.path).is_some() {
             self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::SkippedLarge);
-            self.record_batch_event(app, &rule, |b| b.large += 1);
+            if let Some(app) = app {
+                self.record_batch_event(app, &rule, |b| b.large += 1);
+            }
             return;
         }
 
@@ -1390,12 +1451,14 @@ impl WatchFolders {
             }
             entry.active_jobs += 1;
         }
-        emit_changed(app);
+        if let Some(app) = app {
+            emit_changed(app);
+        }
 
         let guard = ActiveJobGuard {
             wf: Arc::clone(self),
             rule_id: rule.id.clone(),
-            app: Some(app.clone()),
+            app: app.cloned(),
         };
         let task = WatchTask {
             rule_id: rule.id,
@@ -1405,10 +1468,44 @@ impl WatchFolders {
             _job_guard: guard,
         };
         let run: queue::Run<WatchTask> = {
-            let (this, app) = (Arc::clone(self), app.clone());
-            Arc::new(move |t| this.execute_watch_task(Some(&app), t))
+            let (this, app) = (Arc::clone(self), app.cloned());
+            Arc::new(move |t| this.execute_watch_task(app.as_ref(), t))
         };
-        let _ = self.queue.push(task, &run, &queue::spawn_thread);
+        if let Err(task) = self.queue.push(task, &run, &queue::spawn_thread) {
+            // Queue full (or no worker could start): never drop the file.
+            // Back into the settle list; dropping `task` releases its claim
+            // and job count.
+            let WatchTask { rule_id, path, .. } = task;
+            if let Some(tx) = self.raw_tx.get() {
+                let _ = tx.send(RawWatchMsg::Arrival {
+                    rule_id,
+                    generation: None,
+                    path,
+                    cold_start: settled.cold_start,
+                    delay: Some(QUEUE_FULL_RETRY),
+                });
+            }
+        }
+    }
+
+    /// A watcher found its folder at a new path (it, or a folder above it,
+    /// was renamed or moved, maybe while the app was closed).
+    fn on_watch_moved(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        rule_id: &str,
+        generation: u64,
+        from: &Path,
+        to: &Path,
+    ) {
+        let current = {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.get(rule_id)
+                .is_some_and(|l| l.generation == generation)
+        };
+        if current {
+            self.on_directory_renamed(app, from, to);
+        }
     }
 
     fn live_rule_and_token(&self, rule_id: &str) -> Option<(WatchFolderRule, CancellationToken)> {
@@ -1728,10 +1825,33 @@ impl WatchFolders {
     }
 
     fn record_stamp(&self, rule_id: &str, file_key: String, stamp: SourceStamp, kind: StampKind) {
+        let folder = self.rule_folder(rule_id);
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         store.record(rule_id, file_key, stamp, kind);
+        Self::prune_if_big(&mut store, rule_id, folder.as_deref());
         if let Some(sf) = self.state_file_path() {
             store.save(&sf);
+        }
+    }
+
+    fn rule_folder(&self, rule_id: &str) -> Option<PathBuf> {
+        self.rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|r| r.id == rule_id)
+            .map(|r| PathBuf::from(&r.path))
+    }
+
+    /// Keeps a rule's records bounded without ever forgetting a file that is
+    /// still in the folder: past [`state::PRUNE_ABOVE`] records (checked every
+    /// 256 more), the records of files that are gone are dropped.
+    fn prune_if_big(store: &mut WatchStateStore, rule_id: &str, folder: Option<&Path>) {
+        let len = store.len(rule_id);
+        if len > state::PRUNE_ABOVE && len.is_multiple_of(256) {
+            if let Some(folder) = folder.filter(|f| f.is_dir()) {
+                store.prune_absent(rule_id, |key| folder.join(key).exists());
+            }
         }
     }
 
@@ -2612,5 +2732,154 @@ mod tests {
                 .active_jobs,
             0
         );
+    }
+
+    fn recycling_rule(wf: &Arc<WatchFolders>, id: &str, folder: &Path) {
+        wf.rules.lock().unwrap().push(WatchFolderRule {
+            id: id.into(),
+            enabled: true,
+            path: folder.to_string_lossy().into_owned(),
+            dir_id: file_index_id(folder),
+            target_format: "webp".into(),
+            recycle_original: true,
+            overwrite: false,
+            allow_large: false,
+            options: serde_json::Map::new(),
+        });
+    }
+
+    fn settle_now(wf: &Arc<WatchFolders>, rule_id: &str, path: &Path) {
+        let stamp = safe_source_stamp(path).unwrap();
+        wf.on_file_settled(
+            None,
+            SettledFile {
+                rule_id: rule_id.into(),
+                path: path.to_path_buf(),
+                stamp,
+                cold_start: false,
+            },
+        );
+    }
+
+    fn wait_until(what: &str, ok: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !ok() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(windows)]
+    fn set_hidden(path: &Path, hidden: bool) {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+        };
+        let w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let attrs = if hidden {
+            FILE_ATTRIBUTE_HIDDEN
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        unsafe { SetFileAttributesW(w.as_ptr(), attrs) };
+    }
+
+    /// Adding a folder leaves what was there alone, whatever happens to it
+    /// later: renaming an old file, un-hiding it, or touching file 2,001+
+    /// never converts it (with "Move to Recycle Bin" that used to bin the
+    /// original). A file dropped in afterwards still converts.
+    #[cfg(windows)]
+    #[test]
+    fn files_present_when_a_folder_is_added_are_never_converted() {
+        let (wf, _data) = test_harness();
+        let dir = non_appdata_tempdir();
+        let folder = dir.path().join("Existing");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..2_050 {
+            std::fs::write(folder.join(format!("filler{i:04}.txt")), b"x").unwrap();
+        }
+        let renamed_src = folder.join("zz-rename-me.png");
+        write_tiny_png(&renamed_src, [1, 2, 3, 255]);
+        let hidden = folder.join("zz-hidden.png");
+        write_tiny_png(&hidden, [4, 5, 6, 255]);
+        set_hidden(&hidden, true);
+        let late = folder.join("zzz-late.png");
+        write_tiny_png(&late, [7, 8, 9, 255]);
+
+        recycling_rule(&wf, "r-old", &folder);
+        wf.baseline_existing_files("r-old", &folder);
+
+        // Every entry, the hidden one and those past 2,000 included, is known
+        // from its directory entry alone.
+        let listing = settle::list_dir(&folder).unwrap();
+        assert!(listing.len() > 2_050);
+        assert!(listing.iter().all(|e| wf.already_handled("r-old", e)));
+
+        let renamed = folder.join("renamed.png");
+        std::fs::rename(&renamed_src, &renamed).unwrap();
+        settle_now(&wf, "r-old", &renamed);
+        set_hidden(&hidden, false);
+        settle_now(&wf, "r-old", &hidden);
+        settle_now(&wf, "r-old", &late);
+
+        // A new file in the same folder converts (and is recycled).
+        let fresh = folder.join("fresh.png");
+        write_tiny_png(&fresh, [9, 9, 9, 255]);
+        settle_now(&wf, "r-old", &fresh);
+        wait_until("the new file to convert", || {
+            folder.join("fresh.webp").is_file()
+        });
+        wait_until("jobs to finish", || {
+            wf.live
+                .lock()
+                .unwrap()
+                .get("r-old")
+                .map_or(0, |l| l.active_jobs)
+                == 0
+        });
+
+        for old in [&renamed, &hidden, &late] {
+            assert!(old.is_file(), "{old:?} must stay");
+            assert!(
+                !old.with_extension("webp").exists(),
+                "{old:?} must not convert"
+            );
+        }
+        assert!(
+            wf.store.lock().unwrap().rules["r-old"].contains_key("renamed.png"),
+            "the record follows the rename"
+        );
+    }
+
+    /// A settled file the full conversion queue cannot take goes back to the
+    /// settle list (it used to be dropped silently).
+    #[test]
+    fn a_full_queue_sends_the_file_back_instead_of_dropping_it() {
+        let registry = Arc::new(ConverterRegistry::standard());
+        let rc = RenameConvert::new(Arc::clone(&registry));
+        let wf = WatchFolders::with_queue_cap(registry, rc, 0);
+        let data = tempfile::tempdir().unwrap();
+        wf.set_data_dir(data.path().to_path_buf());
+        let (tx, rx) = std::sync::mpsc::channel();
+        wf.raw_tx.set(tx).unwrap();
+        assert!(!wf.queue_has_room());
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Full");
+        std::fs::create_dir_all(&folder).unwrap();
+        recycling_rule(&wf, "r-full", &folder);
+        let png = folder.join("waiting.png");
+        write_tiny_png(&png, [3, 3, 3, 255]);
+        settle_now(&wf, "r-full", &png);
+
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            RawWatchMsg::Arrival { path, delay, .. } => {
+                assert_eq!(path, png);
+                assert_eq!(delay, Some(QUEUE_FULL_RETRY));
+            }
+            other => panic!("expected the file back in the settle list, got {other:?}"),
+        }
+        assert_eq!(wf.live.lock().unwrap()["r-full"].active_jobs, 0);
+        assert!(png.is_file());
     }
 }

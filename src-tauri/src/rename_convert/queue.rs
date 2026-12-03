@@ -77,6 +77,11 @@ impl<T: Send + 'static> WorkQueue<T> {
         Ok(())
     }
 
+    /// Items waiting for a worker.
+    pub(crate) fn len(&self) -> usize {
+        self.shared.lock().items.len()
+    }
+
     /// Takes every item that has not started (the app is closing).
     pub(crate) fn drain(&self) -> Vec<T> {
         self.shared.lock().items.drain(..).collect()
