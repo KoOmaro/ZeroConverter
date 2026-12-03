@@ -35,6 +35,15 @@ export const extraNotices = {
   "ogg_next_sys": { "0.1.5": ["ogg_vendor/COPYING"] },
 };
 
+// Crates that publish no license file but whose upstream license text names a
+// copyright holder we must reproduce: a copy of that text is kept in this
+// repository. name -> version -> files relative to the repository root. As
+// with extraNotices, a version bump fails the run until a person re-checks.
+export const repoNotices = {
+  // BSD-3-Clause, taken from the v0.5.6 tag of ComunidadAylas/vorbis-rs.
+  "vorbis_rs": { "0.5.6": ["licenses/notices/vorbis_rs-0.5.6-LICENSE.txt"] },
+};
+
 // Packages that legitimately publish no license file, by name@version (as
 // extraNotices is by version): a new version may bundle other code or change
 // its license, so it fails the run until a person looks again. Each needs a
@@ -51,7 +60,7 @@ export const reviewedNoText = Object.fromEntries(
     "symphonia-codec-alac@0.5.5", "symphonia-codec-pcm@0.5.5", "symphonia-codec-vorbis@0.5.5",
     "symphonia-core@0.5.5", "symphonia-format-isomp4@0.5.5", "symphonia-format-mkv@0.5.5",
     "symphonia-format-ogg@0.5.5", "symphonia-format-riff@0.5.5", "symphonia-metadata@0.5.5",
-    "symphonia-utils-xiph@0.5.5", "tauri-plugin@2.7.2", "vorbis_rs@0.5.6", "webview2-com@0.39.1",
+    "symphonia-utils-xiph@0.5.5", "tauri-plugin@2.7.2", "webview2-com@0.39.1",
     "webview2-com-macros@0.8.1", "webview2-com-sys@0.39.1", "zune-inflate@0.2.54",
   ].map((n) => [n, NO_FILE]),
 );
@@ -126,13 +135,14 @@ export function rustPackages(errors = []) {
     .map((p) => {
       const dir = path.dirname(p.manifest_path);
       const extra = extraNoticeFiles(p, dir);
-      errors.push(...extra.errors);
+      const copied = extraNoticeFiles(p, root, repoNotices);
+      errors.push(...extra.errors, ...copied.errors);
       return {
         name: p.name,
         version: p.version,
         license: p.license ?? "(see license text)",
         url: p.repository ?? "",
-        texts: texts(dir, [p.license_file, ...extra.files].filter(Boolean)),
+        texts: texts(dir, [p.license_file, ...extra.files, ...copied.files].filter(Boolean)),
       };
     });
 }

@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { extraNoticeFiles, extraNotices, noTextBody, reviewedNoText, texts, unreviewedNoText } from "./licenses.mjs";
+import { extraNoticeFiles, extraNotices, noTextBody, repoNotices, reviewedNoText, texts, unreviewedNoText } from "./licenses.mjs";
 
 function fakeCrate(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zc-lic-"));
@@ -79,4 +79,17 @@ test("--check runs when the script is reached through a symlinked folder", () =>
   const run = spawnSync(process.execPath, [path.join(link, "licenses.mjs"), "--check"], { cwd: tmp, encoding: "utf8" });
   fs.rmSync(tmp, { recursive: true, force: true });
   assert.notEqual(run.status, 0, `exited ${run.status} without checking: ${run.stdout}${run.stderr}`);
+});
+
+// vorbis_rs publishes no license file; its BSD-3-Clause notice (with the
+// copyright line the license requires us to reproduce) is kept in licenses/.
+test("vorbis_rs carries its upstream BSD-3-Clause notice from the repository", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const { files, errors } = extraNoticeFiles({ name: "vorbis_rs", version: "0.5.6" }, root, repoNotices);
+  assert.deepEqual(errors, []);
+  // texts() of the crate's own folder (empty here) plus the repository copy.
+  const [body] = texts(fakeCrate({}), files);
+  assert.match(body, /^Copyright 2022 Alejandro Gonz/);
+  assert.match(body, /Redistribution and use in source and binary forms/);
+  assert.equal(reviewedNoText["vorbis_rs@0.5.6"], undefined, "no longer reviewed as text-less");
 });
