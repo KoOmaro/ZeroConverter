@@ -15,7 +15,9 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const MAX_STAMPS_PER_RULE: usize = 4_000;
+/// Above this many records a rule's map is pruned of files that are no
+/// longer in the folder. Records of files still present are never dropped.
+pub const PRUNE_ABOVE: usize = 4_000;
 const SELF_PRODUCED_CAP: usize = 4_096;
 const SELF_PRODUCED_TTL: Duration = Duration::from_secs(30);
 
@@ -40,6 +42,57 @@ pub enum StampKind {
 pub struct StampEntry {
     pub stamp: SourceStamp,
     pub kind: StampKind,
+    /// Recorded from directory metadata only (a file that was already in the
+    /// folder when it was added: never opened, so a cloud placeholder is not
+    /// downloaded). `sample_hash` is unknown; size and mtime decide.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub meta_only: bool,
+    /// Skipped because FFmpeg is missing; tried again once it is installed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_ffmpeg: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+impl StampEntry {
+    /// Is `stamp` the file this entry was recorded for, unchanged?
+    fn same_file(&self, stamp: &SourceStamp) -> bool {
+        if self.meta_only {
+            self.stamp.size == stamp.size && self.stamp.mtime == stamp.mtime
+        } else {
+            self.stamp == *stamp
+        }
+    }
+
+    /// Same identity (volume + file index) and unchanged size and time: the
+    /// same file under another name.
+    fn same_identity(&self, stamp: &SourceStamp) -> bool {
+        self.stamp.index != 0
+            && self.stamp.index == stamp.index
+            && self.stamp.vol == stamp.vol
+            && self.same_file_ignoring_identity(stamp)
+    }
+
+    fn same_file_ignoring_identity(&self, stamp: &SourceStamp) -> bool {
+        self.stamp.size == stamp.size
+            && self.stamp.mtime == stamp.mtime
+            && (self.meta_only || self.stamp.sample_hash == stamp.sample_hash)
+    }
+}
+
+/// What the store knows about a settled file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// Handled before, unchanged.
+    Same,
+    /// Handled before under the name `from` (renamed in the folder).
+    Renamed { from: String },
+    /// A record exists for this name, but the file changed since.
+    Changed,
+    /// Never seen.
+    New,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -47,6 +100,11 @@ pub struct StampEntry {
 pub struct WatchStateStore {
     /// Keyed by `rule_id`, then normalized lowercase filename within the folder.
     pub rules: HashMap<String, HashMap<String, StampEntry>>,
+    /// Folders whose rule was removed while they were out of reach (a USB
+    /// drive that was out, a share that was down): their badge comes off
+    /// when they are back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_badge_cleanup: Vec<String>,
 }
 
 impl WatchStateStore {
@@ -68,18 +126,153 @@ impl WatchStateStore {
         self.rules
             .get(rule_id)
             .and_then(|m| m.get(file_key))
-            .is_some_and(|entry| entry.stamp == stamp)
+            .is_some_and(|entry| entry.same_file(&stamp))
+    }
+
+    /// Looks `stamp` up by name first, then by identity, so an old file that
+    /// was renamed in the folder is still recognised. `exists(key)` says
+    /// whether a file with that recorded name is still in the folder (a
+    /// record without identity only counts as renamed when its name is gone).
+    pub fn classify(
+        &self,
+        rule_id: &str,
+        file_key: &str,
+        stamp: SourceStamp,
+        exists: impl Fn(&str) -> bool,
+    ) -> Seen {
+        let Some(map) = self.rules.get(rule_id) else {
+            return Seen::New;
+        };
+        let by_name = map.get(file_key);
+        if by_name.is_some_and(|e| e.same_file(&stamp)) {
+            return Seen::Same;
+        }
+        if let Some((from, _)) = map
+            .iter()
+            .find(|(k, e)| k.as_str() != file_key && e.same_identity(&stamp))
+        {
+            return Seen::Renamed { from: from.clone() };
+        }
+        if let Some((from, _)) = map.iter().find(|(k, e)| {
+            k.as_str() != file_key
+                && (e.stamp.index == 0 || stamp.index == 0)
+                && e.same_file_ignoring_identity(&stamp)
+                && !exists(k)
+        }) {
+            return Seen::Renamed { from: from.clone() };
+        }
+        if by_name.is_some() {
+            Seen::Changed
+        } else {
+            Seen::New
+        }
+    }
+
+    /// Handled already, judged from directory metadata alone (no open): a
+    /// record for this name with the same size and time. A file skipped for
+    /// a missing FFmpeg counts only while FFmpeg is still missing.
+    pub fn handled_by_meta(
+        &self,
+        rule_id: &str,
+        file_key: &str,
+        size: u64,
+        mtime: u64,
+        ffmpeg_missing: impl Fn() -> bool,
+    ) -> bool {
+        self.rules
+            .get(rule_id)
+            .and_then(|m| m.get(file_key))
+            .is_some_and(|e| {
+                e.stamp.size == size
+                    && e.stamp.mtime == mtime
+                    && (!e.needs_ffmpeg || ffmpeg_missing())
+            })
+    }
+
+    /// Skipped earlier because FFmpeg was missing.
+    pub fn waits_for_ffmpeg(&self, rule_id: &str, file_key: &str) -> bool {
+        self.rules
+            .get(rule_id)
+            .and_then(|m| m.get(file_key))
+            .is_some_and(|e| e.needs_ffmpeg)
     }
 
     pub fn record(&mut self, rule_id: &str, file_key: String, stamp: SourceStamp, kind: StampKind) {
-        let map = self.rules.entry(rule_id.to_string()).or_default();
-        if map.len() >= MAX_STAMPS_PER_RULE && !map.contains_key(&file_key) {
-            // Evict an arbitrary old entry to keep memory and disk bounded.
-            if let Some(victim) = map.keys().next().cloned() {
-                map.remove(&victim);
+        self.insert(
+            rule_id,
+            file_key,
+            StampEntry {
+                stamp,
+                kind,
+                meta_only: false,
+                needs_ffmpeg: false,
+            },
+        );
+    }
+
+    pub fn insert(&mut self, rule_id: &str, file_key: String, entry: StampEntry) {
+        self.rules
+            .entry(rule_id.to_string())
+            .or_default()
+            .insert(file_key, entry);
+    }
+
+    /// Records a file that was in the folder before the rule existed, from
+    /// its directory entry alone.
+    pub fn record_existing(
+        &mut self,
+        rule_id: &str,
+        file_key: String,
+        vol: u32,
+        index: u64,
+        size: u64,
+        mtime: u64,
+    ) {
+        self.insert(
+            rule_id,
+            file_key,
+            StampEntry {
+                stamp: SourceStamp {
+                    vol,
+                    index,
+                    size,
+                    mtime,
+                    sample_hash: 0,
+                },
+                kind: StampKind::Converted,
+                meta_only: true,
+                needs_ffmpeg: false,
+            },
+        );
+    }
+
+    /// Moves a record to the file's new name (renamed in the folder).
+    pub fn rename(&mut self, rule_id: &str, from: &str, to: String) -> bool {
+        let Some(map) = self.rules.get_mut(rule_id) else {
+            return false;
+        };
+        match map.remove(from) {
+            Some(entry) => {
+                map.insert(to, entry);
+                true
             }
+            None => false,
         }
-        map.insert(file_key, StampEntry { stamp, kind });
+    }
+
+    pub fn len(&self, rule_id: &str) -> usize {
+        self.rules.get(rule_id).map_or(0, HashMap::len)
+    }
+
+    /// Drops records whose file is gone (`present(key)` is false). Never
+    /// touches a record of a file that is still in the folder.
+    pub fn prune_absent(&mut self, rule_id: &str, present: impl Fn(&str) -> bool) -> bool {
+        let Some(map) = self.rules.get_mut(rule_id) else {
+            return false;
+        };
+        let before = map.len();
+        map.retain(|k, _| present(k));
+        map.len() != before
     }
 
     pub fn remove_rule(&mut self, rule_id: &str) -> bool {
@@ -358,5 +551,36 @@ mod tests {
         record_self_produced(&out, &out);
         assert!(is_self_produced(&out, fid, 8));
         assert!(!is_self_produced(&dir.path().join("other.png"), None, 8));
+    }
+
+    /// A video skipped for a missing FFmpeg is remembered (so the FFmpeg
+    /// page does not pop up for it batch after batch) and counts as handled
+    /// only while FFmpeg is still missing.
+    #[test]
+    fn a_file_waiting_for_ffmpeg_is_retried_once_ffmpeg_is_there() {
+        let stamp = SourceStamp {
+            vol: 1,
+            index: 7,
+            size: 10,
+            mtime: 20,
+            sample_hash: 30,
+        };
+        let mut store = WatchStateStore::default();
+        store.insert(
+            "r",
+            "clip.mov".into(),
+            StampEntry {
+                stamp,
+                kind: StampKind::Failed,
+                meta_only: false,
+                needs_ffmpeg: true,
+            },
+        );
+        assert!(store.waits_for_ffmpeg("r", "clip.mov"));
+        assert!(store.handled_by_meta("r", "clip.mov", 10, 20, || true));
+        assert!(!store.handled_by_meta("r", "clip.mov", 10, 20, || false));
+        // Clearing failures ("Convert existing files now") clears it too.
+        assert!(store.clear_non_converted("r"));
+        assert!(!store.waits_for_ffmpeg("r", "clip.mov"));
     }
 }

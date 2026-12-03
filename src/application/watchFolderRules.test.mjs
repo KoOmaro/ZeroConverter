@@ -9,6 +9,7 @@ import {
   inferTargetFromFolderPath,
   optionValuesFromRule,
   primaryFamilyForTarget,
+  ruleForSave,
   writableTargetsByFamily,
 } from "./watchFolderRules.mjs";
 
@@ -225,4 +226,38 @@ test("icoNeedsFit256 and applyIcoFit256 detect and apply 256x256 bounds", () => 
     ok: true,
     options: { resize_mode: "fit_box", resize_width: 256, resize_height: 256 },
   });
+});
+
+test("ruleForSave sends waiting slider options with a toggle in one save", () => {
+  const latest = {
+    id: "r1",
+    enabled: true,
+    path: "D:\Inbox",
+    dir_id: [1, 2],
+    target_format: "webp",
+    recycle_original: false,
+    overwrite: false,
+    allow_large: false,
+    options: { quality: 80 },
+    watching: true,
+    active_jobs: 0,
+  };
+  // A quality drag is still waiting for its debounced save when the
+  // folder is switched off: the one save carries both.
+  const saved = ruleForSave(latest, { enabled: false }, { quality: 55 });
+  assert.deepEqual(saved, {
+    id: "r1",
+    enabled: false,
+    path: "D:\Inbox",
+    dir_id: [1, 2],
+    target_format: "webp",
+    recycle_original: false,
+    overwrite: false,
+    allow_large: false,
+    options: { quality: 55 },
+  });
+  // Nothing waiting: the rule's own options; status fields never leak.
+  assert.deepEqual(ruleForSave(latest, { overwrite: true }).options, { quality: 80 });
+  assert.equal("watching" in ruleForSave(latest, {}), false);
+  assert.equal(ruleForSave({ ...latest, dir_id: undefined }, {}).dir_id, null);
 });

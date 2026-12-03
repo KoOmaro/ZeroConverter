@@ -59,3 +59,21 @@ export function applyIcoFit256(
   family: string,
   target: string
 ): OptionValues;
+
+export interface SavedRuleFields {
+  id: string;
+  enabled: boolean;
+  path: string;
+  dir_id?: [number, number] | null;
+  target_format: string;
+  recycle_original: boolean;
+  overwrite: boolean;
+  allow_large: boolean;
+  options: Record<string, OptionValue>;
+}
+
+export function ruleForSave(
+  base: SavedRuleFields,
+  patch: Partial<SavedRuleFields>,
+  pendingOptions?: Record<string, OptionValue> | null
+): SavedRuleFields & { dir_id: [number, number] | null };

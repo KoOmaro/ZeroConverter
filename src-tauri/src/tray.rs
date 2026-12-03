@@ -99,11 +99,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 refresh(app);
             }
             "autoconvert" => {
-                let wf = crate::watch_folders::state(app);
-                let next = !wf.enabled.load(Ordering::Relaxed);
-                if let Err(e) = wf.set_enabled(app, next) {
-                    eprintln!("{e}");
-                }
+                // Saving, re-badging folders and starting watches can wait on
+                // a slow or offline drive: never on the main (UI) thread.
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = crate::watch_folders::state(&app).toggle_enabled(&app) {
+                        eprintln!("{e}");
+                    }
+                });
             }
             "autostart" => {
                 let launcher = app.autolaunch();

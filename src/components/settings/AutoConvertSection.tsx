@@ -24,6 +24,7 @@ import {
   icoNeedsFit256,
   optionValuesFromRule,
   primaryFamilyForTarget,
+  ruleForSave,
   writableTargetsByFamily,
   type WritableFamilyGroup,
 } from "../../application/watchFolderRules.mjs";
@@ -247,29 +248,34 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
   const toPlainRule = (
     patch: Partial<WatchFolderRuleDto>,
     base: WatchFolderRuleStatusDto = item,
-  ): WatchFolderRuleDto => ({
-    id: base.id,
-    enabled: base.enabled,
-    path: base.path,
-    dir_id: base.dir_id ?? null,
-    target_format: base.target_format,
-    recycle_original: base.recycle_original,
-    overwrite: base.overwrite,
-    allow_large: base.allow_large,
-    options: base.options ?? {},
-    ...patch,
-  });
+  ): WatchFolderRuleDto => ruleForSave(base, patch);
 
-  const flushPendingSave = (commit: boolean) => {
+  /** Cancels a waiting slider save and hands back its options. */
+  const takePendingOptions = () => {
     if (saveTimerRef.current !== null) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const opts = pendingOptionsRef.current;
     pendingOptionsRef.current = null;
+    return opts;
+  };
+
+  const flushPendingSave = (commit: boolean) => {
+    const opts = takePendingOptions();
     if (commit && opts !== null) {
       void onSaveRef.current(toPlainRule({ options: opts }, latestRuleRef.current));
     }
+  };
+
+  /** One save for a switch or checkbox, carrying any waiting slider options. */
+  const saveWithPending = (patch: Partial<WatchFolderRuleDto>) => {
+    const opts = takePendingOptions();
+    void onSaveRef
+      .current(ruleForSave(latestRuleRef.current, patch, opts))
+      .finally(() => {
+        if (opts !== null) setLocalValues(null);
+      });
   };
 
   useEffect(
@@ -460,10 +466,7 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
             id={`watch-enable-${item.id}`}
             checked={item.enabled}
             ariaLabel={t("autoConvert.toggleFolder", { name })}
-            onChange={(next) => {
-              flushPendingSave(true);
-              void onSave(toPlainRule({ enabled: next }));
-            }}
+            onChange={(next) => saveWithPending({ enabled: next })}
           />
           <button
             type="button"
@@ -523,12 +526,9 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
           <select
             id={`watch-orig-${item.id}`}
             value={item.recycle_original ? "recycle" : "keep"}
-            onChange={(e) => {
-              flushPendingSave(true);
-              void onSave(
-                toPlainRule({ recycle_original: e.target.value === "recycle" }),
-              );
-            }}
+            onChange={(e) =>
+              saveWithPending({ recycle_original: e.target.value === "recycle" })
+            }
             className="zc-field !h-8 text-[12px]"
           >
             <option value="keep">{t("autoConvert.keepOriginals")}</option>
@@ -604,10 +604,7 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
               <input
                 type="checkbox"
                 checked={item.overwrite}
-                onChange={(e) => {
-                  flushPendingSave(true);
-                  void onSave(toPlainRule({ overwrite: e.target.checked }));
-                }}
+                onChange={(e) => saveWithPending({ overwrite: e.target.checked })}
                 className="zc-check"
               />
               <span className="text-[12px] text-text-secondary">
@@ -618,10 +615,7 @@ const FolderRuleCard: React.FC<FolderRuleCardProps> = ({
               <input
                 type="checkbox"
                 checked={item.allow_large}
-                onChange={(e) => {
-                  flushPendingSave(true);
-                  void onSave(toPlainRule({ allow_large: e.target.checked }));
-                }}
+                onChange={(e) => saveWithPending({ allow_large: e.target.checked })}
                 className="zc-check"
               />
               <span className="text-[12px] text-text-secondary">

@@ -25,9 +25,9 @@ use crate::rename_convert::{
     self, apply, needs_ffmpeg, queue, watch, FolderCounts, RenameConvert, Slots,
 };
 use crate::settings::WatchFolderRule;
-use settle::{RawWatchMsg, SettledFile};
+use settle::{DirEntryMeta, RawWatchMsg, SettledFile};
 use state::{
-    file_index_id, is_self_produced, record_self_produced, safe_source_stamp, SourceStamp,
+    file_index_id, is_self_produced, record_self_produced, safe_source_stamp, Seen, SourceStamp,
     StampKind, WatchStateStore,
 };
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,9 @@ use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 
 const MAX_QUEUED_WATCH_JOBS: usize = 2_000;
+/// A file that settles while the conversion queue is full waits this long in
+/// the settle list and is looked at again (never dropped).
+const QUEUE_FULL_RETRY: Duration = Duration::from_secs(2);
 const WORKER_IDLE: Duration = Duration::from_secs(30);
 const BATCH_QUIET_GAP: Duration = Duration::from_millis(800);
 
@@ -249,10 +252,54 @@ pub struct WatchFolders {
     raw_tx: OnceLock<Sender<RawWatchMsg>>,
     ffmpeg_slots: Slots,
     queue: queue::WorkQueue<WatchTask>,
+    queue_cap: usize,
+    /// False while `zc-watch-init` loads the saved rules.
+    ready: (Mutex<bool>, std::sync::Condvar),
+    toggle_lock: Mutex<()>,
+    /// Rules that already opened the FFmpeg settings this session.
+    ffmpeg_prompted: Mutex<HashSet<String>>,
+}
+
+/// What the settle coordinator reports to, on its own thread.
+struct Host {
+    wf: Arc<WatchFolders>,
+    app: AppHandle,
+}
+
+impl settle::SettleHost for Host {
+    fn settled(&self, file: SettledFile) {
+        self.wf.on_file_settled(Some(&self.app), file);
+    }
+
+    fn watch_state(&self, rule_id: String, generation: u64, watching: bool, gone: bool) {
+        self.wf
+            .on_watch_state_changed(&self.app, &rule_id, generation, watching, gone);
+    }
+
+    fn moved(&self, rule_id: String, generation: u64, from: PathBuf, to: PathBuf) {
+        self.wf
+            .on_watch_moved(&self.app, &rule_id, generation, &from, &to);
+    }
+
+    fn already_handled(&self, rule_id: &str, entry: &DirEntryMeta) -> bool {
+        self.wf.already_handled(rule_id, entry)
+    }
+
+    fn has_room(&self) -> bool {
+        self.wf.queue_has_room()
+    }
 }
 
 impl WatchFolders {
     pub fn new(registry: Arc<ConverterRegistry>, rename_convert: Arc<RenameConvert>) -> Arc<Self> {
+        Self::with_queue_cap(registry, rename_convert, MAX_QUEUED_WATCH_JOBS)
+    }
+
+    fn with_queue_cap(
+        registry: Arc<ConverterRegistry>,
+        rename_convert: Arc<RenameConvert>,
+        queue_cap: usize,
+    ) -> Arc<Self> {
         let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
         Arc::new(Self {
             registry,
@@ -269,8 +316,33 @@ impl WatchFolders {
             reserved_outputs: Arc::new(Mutex::new(HashSet::new())),
             raw_tx: OnceLock::new(),
             ffmpeg_slots: Slots::new(1),
-            queue: queue::WorkQueue::new(workers, MAX_QUEUED_WATCH_JOBS, WORKER_IDLE),
+            queue: queue::WorkQueue::new(workers, queue_cap, WORKER_IDLE),
+            queue_cap,
+            ready: (Mutex::new(true), std::sync::Condvar::new()),
+            toggle_lock: Mutex::new(()),
+            ffmpeg_prompted: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// Room in the conversion queue: settled files wait (in the settle list)
+    /// while it is half full, so a big folder never overflows it.
+    fn queue_has_room(&self) -> bool {
+        self.queue.len() < self.queue_cap.div_ceil(2)
+    }
+
+    /// Handled before, judged from the directory entry alone (rescans).
+    fn already_handled(&self, rule_id: &str, entry: &DirEntryMeta) -> bool {
+        let ffmpeg_missing = || crate::core::handlers::video::ffmpeg::locate().is_none();
+        self.store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .handled_by_meta(
+                rule_id,
+                &entry.name.to_lowercase(),
+                entry.size,
+                entry.mtime,
+                ffmpeg_missing,
+            )
     }
 
     fn root_token(&self) -> CancellationToken {
@@ -450,8 +522,57 @@ impl WatchFolders {
         (out, dirty)
     }
 
+    /// Starts the coordinator, then loads and checks the rules on the
+    /// `zc-watch-init` thread: checking a folder on an offline network drive
+    /// can take many seconds and must never hold up the window or the tray.
     pub fn start(self: &Arc<Self>, app: AppHandle) {
-        let settings = crate::settings::load(&app);
+        *self.ready.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        let (tx, rx) = std::sync::mpsc::channel::<RawWatchMsg>();
+        let _ = self.raw_tx.set(tx);
+
+        settle::spawn_settle_coordinator(
+            rx,
+            Host {
+                wf: Arc::clone(self),
+                app: app.clone(),
+            },
+        );
+
+        let this_init = Arc::clone(self);
+        let app_init = app;
+        let spawned = std::thread::Builder::new()
+            .name("zc-watch-init".into())
+            .spawn(move || {
+                this_init.load_rules(&app_init);
+                this_init.set_ready();
+                this_init.reconcile_watchers_and_badges(Some(&app_init));
+                this_init.clean_pending_badges();
+                crate::tray::refresh(&app_init);
+                emit_changed(&app_init);
+            });
+        if spawned.is_err() {
+            self.set_ready();
+        }
+    }
+
+    fn set_ready(&self) {
+        let (flag, cv) = &self.ready;
+        *flag.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+
+    /// Changes to the rules wait until the saved ones are loaded, so a
+    /// folder added in the first seconds is never overwritten by the load.
+    fn wait_ready(&self) {
+        let (flag, cv) = &self.ready;
+        let mut ready = flag.lock().unwrap_or_else(|e| e.into_inner());
+        while !*ready {
+            ready = cv.wait(ready).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn load_rules(&self, app: &AppHandle) {
+        let settings = crate::settings::load(app);
         self.enabled
             .store(settings.auto_convert_folders, Ordering::Relaxed);
         self.folder_badges
@@ -460,7 +581,7 @@ impl WatchFolders {
         let (sanitized, dirty) = self.sanitize_loaded_rules(settings.watch_folders);
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
-            *rules = sanitized.clone();
+            *rules = sanitized;
             sync_watched_path_index(&rules);
             let valid_ids: Vec<String> = rules.iter().map(|r| r.id.clone()).collect();
             let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
@@ -472,39 +593,80 @@ impl WatchFolders {
             }
         }
         if dirty {
-            let _ = crate::settings::save(&app, |s| s.watch_folders = sanitized);
+            let _ = self.persist_rules(app);
         }
+    }
 
-        let (tx, rx) = std::sync::mpsc::channel::<RawWatchMsg>();
-        let _ = self.raw_tx.set(tx);
+    /// Writes the rules to the settings file. The copy is taken inside the
+    /// settings lock, so two saves at once can never write an older list
+    /// over a newer one.
+    fn persist_rules(&self, app: &AppHandle) -> Result<(), String> {
+        crate::settings::save(app, |s| {
+            s.watch_folders = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        })
+    }
 
-        let this_settled = Arc::clone(self);
-        let app_settled = app.clone();
-        let this_state = Arc::clone(self);
-        let app_state = app.clone();
+    /// Takes a removed rule's badge off its folder, or, when the folder is
+    /// out of reach (a USB drive that is out, a share that is down),
+    /// remembers to do it once the folder is back.
+    fn strip_badge_or_remember(&self, folder: &Path) {
+        if folder.is_dir() {
+            let _ = badge::remove_desktop_ini(folder, false);
+            return;
+        }
+        let key = norm_path_key(&folder.to_string_lossy());
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        if store
+            .pending_badge_cleanup
+            .iter()
+            .any(|p| norm_path_key(p) == key)
+        {
+            return;
+        }
+        store
+            .pending_badge_cleanup
+            .push(folder.to_string_lossy().into_owned());
+        if let Some(sf) = self.state_file_path() {
+            store.save(&sf);
+        }
+    }
 
-        settle::spawn_settle_coordinator(
-            rx,
-            move |settled| this_settled.on_file_settled(&app_settled, settled),
-            move |rule_id, generation, watching, replaced_or_deleted| {
-                this_state.on_watch_state_changed(
-                    &app_state,
-                    &rule_id,
-                    generation,
-                    watching,
-                    replaced_or_deleted,
-                )
-            },
-        );
-
-        let this_init = Arc::clone(self);
-        let app_init = app;
-        let _ = std::thread::Builder::new()
-            .name("zc-watch-init".into())
-            .spawn(move || {
-                this_init.reconcile_watchers_and_badges(Some(&app_init));
-                emit_changed(&app_init);
-            });
+    /// Removes badges left on folders that were offline when their rule
+    /// went away, for those that are back. A folder a rule watches again
+    /// keeps its badge.
+    fn clean_pending_badges(&self) {
+        let pending = {
+            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            if store.pending_badge_cleanup.is_empty() {
+                return;
+            }
+            store.pending_badge_cleanup.clone()
+        };
+        let watched: HashSet<String> = self
+            .rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|r| norm_path_key(&r.path))
+            .collect();
+        let mut done: Vec<String> = Vec::new();
+        for p in pending {
+            let folder = PathBuf::from(&p);
+            if watched.contains(&norm_path_key(&p)) {
+                done.push(p);
+            } else if folder.is_dir() {
+                let _ = badge::remove_desktop_ini(&folder, false);
+                done.push(p);
+            }
+        }
+        if done.is_empty() {
+            return;
+        }
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.pending_badge_cleanup.retain(|p| !done.contains(p));
+        if let Some(sf) = self.state_file_path() {
+            store.save(&sf);
+        }
     }
 
     pub fn has_rules(&self) -> bool {
@@ -545,7 +707,17 @@ impl WatchFolders {
             .is_some_and(|fam| self.registry.needs_ffmpeg(&fam, target))
     }
 
+    /// Flips the master switch (the tray item). Runs off the main thread;
+    /// two quick clicks apply one after the other.
+    pub fn toggle_enabled(self: &Arc<Self>, app: &AppHandle) -> Result<(), String> {
+        self.wait_ready();
+        let _one_at_a_time = self.toggle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let next = !self.enabled.load(Ordering::Relaxed);
+        self.set_enabled(app, next)
+    }
+
     pub fn set_enabled(self: &Arc<Self>, app: &AppHandle, enabled: bool) -> Result<(), String> {
+        self.wait_ready();
         self.enabled.store(enabled, Ordering::Relaxed);
         let res = crate::settings::save(app, |s| s.auto_convert_folders = enabled);
         self.reconcile_watchers_and_badges(Some(app));
@@ -559,6 +731,7 @@ impl WatchFolders {
         app: &AppHandle,
         enabled: bool,
     ) -> Result<(), String> {
+        self.wait_ready();
         self.folder_badges.store(enabled, Ordering::Relaxed);
         let res = crate::settings::save(app, |s| s.folder_badges = enabled);
         self.reconcile_watchers_and_badges(Some(app));
@@ -611,6 +784,7 @@ impl WatchFolders {
         mut rule: WatchFolderRule,
         convert_existing: bool,
     ) -> Result<WatchFolderRule, String> {
+        self.wait_ready();
         let canonical_dir = self.validate_interactive_folder(Path::new(&rule.path))?;
         let target = canonical_ext(&rule.target_format.trim().to_ascii_lowercase());
         if target.is_empty() || !self.rename_convert.writable(&target) {
@@ -705,9 +879,7 @@ impl WatchFolders {
             });
         }
         if let Some(old_folder) = old_badge_to_strip {
-            if old_folder.is_dir() {
-                let _ = badge::remove_desktop_ini(&old_folder, false);
-            }
+            self.strip_badge_or_remember(&old_folder);
         }
 
         if clear_all_stamps || clear_non_conv || clear_large {
@@ -734,8 +906,7 @@ impl WatchFolders {
             self.baseline_existing_files(&rule.id, &canonical_dir);
         }
 
-        let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let saved = crate::settings::save(app, |s| s.watch_folders = snapshot);
+        let saved = self.persist_rules(app);
         self.reconcile_watchers_and_badges(Some(app));
         crate::tray::refresh(app);
         emit_changed(app);
@@ -766,6 +937,7 @@ impl WatchFolders {
         recycle_original: bool,
         max_size: Option<u32>,
     ) -> Result<WatchFolderRule, String> {
+        self.wait_ready();
         // First relocate any descendant watched subfolders if `renamed_from` was
         // an ancestor directory whose own name also changed (`OldBox` -> `NewBox.webp!`).
         if let Some(old_dir) = renamed_from {
@@ -815,6 +987,37 @@ impl WatchFolders {
         self.upsert_rule(app, rule, true)
     }
 
+    /// Making a new `X.webp!` folder while the master switch is off turns
+    /// it on for that folder only: every other folder stays paused (it is
+    /// paused on its own now), instead of all of them resuming.
+    pub fn enable_only_for(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        folder: &Path,
+        renamed_from: Option<&Path>,
+    ) -> Result<(), String> {
+        self.wait_ready();
+        let _one_at_a_time = self.toggle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.enabled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        pause_other_rules(
+            &mut self.rules.lock().unwrap_or_else(|e| e.into_inner()),
+            folder,
+            renamed_from,
+            file_index_id(folder),
+        );
+        self.enabled.store(true, Ordering::Relaxed);
+        let res = crate::settings::save(app, |s| {
+            s.auto_convert_folders = true;
+            s.watch_folders = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        });
+        self.reconcile_watchers_and_badges(Some(app));
+        crate::tray::refresh(app);
+        emit_changed(app);
+        res
+    }
+
     fn relocate_descendants_only(&self, old_dir: &Path, new_dir: &Path) {
         let root_tok = self.root_token();
         let mut gen_updates = Vec::new();
@@ -856,6 +1059,7 @@ impl WatchFolders {
     }
 
     pub fn remove_rule(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<(), String> {
+        self.wait_ready();
         let removed_path = {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let pos = rules.iter().position(|r| r.id == id);
@@ -888,10 +1092,9 @@ impl WatchFolders {
             }
         }
         if let Some(folder) = removed_path {
-            let _ = badge::remove_desktop_ini(&folder, false);
+            self.strip_badge_or_remember(&folder);
         }
-        let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let saved = crate::settings::save(app, |s| s.watch_folders = snapshot);
+        let saved = self.persist_rules(app);
         crate::tray::refresh(app);
         emit_changed(app);
         saved
@@ -902,6 +1105,7 @@ impl WatchFolders {
     /// preserving `Converted` stamps when `overwrite` is off and the target file
     /// still sits in the folder (preventing duplicate `(2)` outputs).
     pub fn scan_rule_now(&self, rule_id: &str) -> Result<(), String> {
+        self.wait_ready();
         let (folder, target_format, overwrite) = {
             let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let r = rules
@@ -953,6 +1157,7 @@ impl WatchFolders {
     /// or one of its ancestor directories in Explorer (or pauses and strips
     /// badges if moved into `$Recycle.Bin` or a forbidden system path).
     pub fn on_directory_renamed(self: &Arc<Self>, app: &AppHandle, old: &Path, new: &Path) {
+        self.wait_ready();
         let new_lower = new
             .to_string_lossy()
             .replace('/', "\\")
@@ -1033,13 +1238,10 @@ impl WatchFolders {
             }
         }
         for p in badges_to_strip {
-            if p.is_dir() {
-                let _ = badge::remove_desktop_ini(&p, false);
-            }
+            self.strip_badge_or_remember(&p);
         }
 
-        let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let _ = crate::settings::save(app, |s| s.watch_folders = snapshot);
+        let _ = self.persist_rules(app);
         self.reconcile_watchers_and_badges(Some(app));
         crate::tray::refresh(app);
         emit_changed(app);
@@ -1056,35 +1258,30 @@ impl WatchFolders {
         }
     }
 
+    /// Records every file already in `folder` (hidden ones and cloud
+    /// placeholders too, from the directory listing alone: nothing is opened
+    /// or downloaded) so adding a folder never converts what was there.
     fn baseline_existing_files(&self, rule_id: &str, folder: &Path) {
-        let Ok(entries) = std::fs::read_dir(folder) else {
+        let Ok(entries) = settle::list_dir(folder) else {
             return;
         };
-        let mut stamped: Vec<(String, SourceStamp)> = Vec::new();
-        for entry in entries.flatten() {
-            if stamped.len() >= 2_000 {
-                break;
-            }
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if settle::is_ignored_name(name) {
-                continue;
-            }
-            if let Some(stamp) = safe_source_stamp(&path) {
-                stamped.push((name.to_lowercase(), stamp));
-            }
-        }
-        if stamped.is_empty() {
-            return;
-        }
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        for (key, stamp) in stamped {
-            store.record(rule_id, key, stamp, StampKind::Converted);
+        let mut any = false;
+        for e in entries.into_iter().filter(|e| !e.is_dir) {
+            any = true;
+            store.record_existing(
+                rule_id,
+                e.name.to_lowercase(),
+                e.vol,
+                e.index,
+                e.size,
+                e.mtime,
+            );
         }
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
+        if any {
+            if let Some(sf) = self.state_file_path() {
+                store.save(&sf);
+            }
         }
     }
 
@@ -1211,6 +1408,7 @@ impl WatchFolders {
     ) {
         let mut auto_paused_name: Option<String> = None;
         let mut new_gen: Option<u64> = None;
+        let mut any_back = false;
         {
             let mut rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -1221,6 +1419,9 @@ impl WatchFolders {
                 return;
             }
             st.watching = watching;
+            if watching {
+                any_back = true;
+            }
             if replaced_or_deleted {
                 st.missing_paused = true;
                 st.watching_thread_gen = None;
@@ -1246,9 +1447,11 @@ impl WatchFolders {
             });
         }
         if auto_paused_name.is_some() {
-            let snapshot = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let _ = crate::settings::save(app, |s| s.watch_folders = snapshot);
+            let _ = self.persist_rules(app);
             crate::tray::refresh(app);
+        }
+        if any_back {
+            self.clean_pending_badges();
         }
         emit_changed(app);
         if let Some(name) = auto_paused_name {
@@ -1263,7 +1466,7 @@ impl WatchFolders {
         }
     }
 
-    fn on_file_settled(self: &Arc<Self>, app: &AppHandle, settled: SettledFile) {
+    fn on_file_settled(self: &Arc<Self>, app: Option<&AppHandle>, settled: SettledFile) {
         if self.quitting.load(Ordering::Relaxed) || !self.enabled.load(Ordering::Relaxed) {
             return;
         }
@@ -1296,16 +1499,31 @@ impl WatchFolders {
             .map(canonical_ext)
             .unwrap_or_default();
 
-        // Already processed this exact file stamp?
+        // Handled before: this exact file, or the same file under an old name
+        // (renamed in the folder, hidden, or downloaded from the cloud since).
         let had_stamp = {
-            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            if store.matches(&rule.id, &file_key, settled.stamp) {
-                return;
+            let folder = settled.path.parent().map(Path::to_path_buf);
+            let exists = |key: &str| folder.as_ref().is_some_and(|f| f.join(key).exists());
+            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            match store.classify(&rule.id, &file_key, settled.stamp, exists) {
+                Seen::Same
+                    if store.waits_for_ffmpeg(&rule.id, &file_key)
+                        && crate::core::handlers::video::ffmpeg::locate().is_some() =>
+                {
+                    true
+                }
+                Seen::Same => return,
+                Seen::Renamed { from } => {
+                    if store.rename(&rule.id, &from, file_key) {
+                        if let Some(sf) = self.state_file_path() {
+                            store.save(&sf);
+                        }
+                    }
+                    return;
+                }
+                Seen::Changed => true,
+                Seen::New => false,
             }
-            store
-                .rules
-                .get(&rule.id)
-                .is_some_and(|m| m.contains_key(&file_key))
         };
 
         let content = match sniff_file(&settled.path) {
@@ -1322,7 +1540,9 @@ impl WatchFolders {
                         .can_route(&input_ext, &rule.target_format)
                 {
                     self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::Failed);
-                    self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
+                    if let Some(app) = app {
+                        self.record_batch_event(app, &rule, |b| b.counts.failed += 1);
+                    }
                 }
                 return;
             }
@@ -1360,7 +1580,9 @@ impl WatchFolders {
 
         if !rule.allow_large && large_input(&settled.path).is_some() {
             self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::SkippedLarge);
-            self.record_batch_event(app, &rule, |b| b.large += 1);
+            if let Some(app) = app {
+                self.record_batch_event(app, &rule, |b| b.large += 1);
+            }
             return;
         }
 
@@ -1390,12 +1612,14 @@ impl WatchFolders {
             }
             entry.active_jobs += 1;
         }
-        emit_changed(app);
+        if let Some(app) = app {
+            emit_changed(app);
+        }
 
         let guard = ActiveJobGuard {
             wf: Arc::clone(self),
             rule_id: rule.id.clone(),
-            app: Some(app.clone()),
+            app: app.cloned(),
         };
         let task = WatchTask {
             rule_id: rule.id,
@@ -1405,10 +1629,44 @@ impl WatchFolders {
             _job_guard: guard,
         };
         let run: queue::Run<WatchTask> = {
-            let (this, app) = (Arc::clone(self), app.clone());
-            Arc::new(move |t| this.execute_watch_task(Some(&app), t))
+            let (this, app) = (Arc::clone(self), app.cloned());
+            Arc::new(move |t| this.execute_watch_task(app.as_ref(), t))
         };
-        let _ = self.queue.push(task, &run, &queue::spawn_thread);
+        if let Err(task) = self.queue.push(task, &run, &queue::spawn_thread) {
+            // Queue full (or no worker could start): never drop the file.
+            // Back into the settle list; dropping `task` releases its claim
+            // and job count.
+            let WatchTask { rule_id, path, .. } = task;
+            if let Some(tx) = self.raw_tx.get() {
+                let _ = tx.send(RawWatchMsg::Arrival {
+                    rule_id,
+                    generation: None,
+                    path,
+                    cold_start: settled.cold_start,
+                    delay: Some(QUEUE_FULL_RETRY),
+                });
+            }
+        }
+    }
+
+    /// A watcher found its folder at a new path (it, or a folder above it,
+    /// was renamed or moved, maybe while the app was closed).
+    fn on_watch_moved(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        rule_id: &str,
+        generation: u64,
+        from: &Path,
+        to: &Path,
+    ) {
+        let current = {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.get(rule_id)
+                .is_some_and(|l| l.generation == generation)
+        };
+        if current {
+            self.on_directory_renamed(app, from, to);
+        }
     }
 
     fn live_rule_and_token(&self, rule_id: &str) -> Option<(WatchFolderRule, CancellationToken)> {
@@ -1569,6 +1827,10 @@ impl WatchFolders {
                 }
             }
             Err(ref e) if needs_ffmpeg(e) => {
+                // Remembered, so the same video is not tried (and the
+                // FFmpeg page not opened) again and again; tried again once
+                // FFmpeg is installed.
+                self.record_needs_ffmpeg(&live_rule.id, file_key, stamp);
                 if let Some(app) = app {
                     self.record_batch_event(app, &live_rule, |b| b.counts.no_ffmpeg += 1);
                 }
@@ -1728,10 +1990,50 @@ impl WatchFolders {
     }
 
     fn record_stamp(&self, rule_id: &str, file_key: String, stamp: SourceStamp, kind: StampKind) {
+        let folder = self.rule_folder(rule_id);
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         store.record(rule_id, file_key, stamp, kind);
+        Self::prune_if_big(&mut store, rule_id, folder.as_deref());
         if let Some(sf) = self.state_file_path() {
             store.save(&sf);
+        }
+    }
+
+    fn record_needs_ffmpeg(&self, rule_id: &str, file_key: String, stamp: SourceStamp) {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        store.insert(
+            rule_id,
+            file_key,
+            state::StampEntry {
+                stamp,
+                kind: StampKind::Failed,
+                meta_only: false,
+                needs_ffmpeg: true,
+            },
+        );
+        if let Some(sf) = self.state_file_path() {
+            store.save(&sf);
+        }
+    }
+
+    fn rule_folder(&self, rule_id: &str) -> Option<PathBuf> {
+        self.rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|r| r.id == rule_id)
+            .map(|r| PathBuf::from(&r.path))
+    }
+
+    /// Keeps a rule's records bounded without ever forgetting a file that is
+    /// still in the folder: past [`state::PRUNE_ABOVE`] records (checked every
+    /// 256 more), the records of files that are gone are dropped.
+    fn prune_if_big(store: &mut WatchStateStore, rule_id: &str, folder: Option<&Path>) {
+        let len = store.len(rule_id);
+        if len > state::PRUNE_ABOVE && len.is_multiple_of(256) {
+            if let Some(folder) = folder.filter(|f| f.is_dir()) {
+                store.prune_absent(rule_id, |key| folder.join(key).exists());
+            }
         }
     }
 
@@ -1813,7 +2115,15 @@ impl WatchFolders {
                         batches.remove(&rid)
                     };
                     if let Some(batch) = ready {
-                        show_watch_batch_card(&app, batch);
+                        // The FFmpeg page opens once per folder per session,
+                        // not after every batch with a video.
+                        let open_video = batch.counts.no_ffmpeg > 0
+                            && this
+                                .ffmpeg_prompted
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(rid.clone());
+                        show_watch_batch_card(&app, batch, open_video);
                     }
                     break;
                 });
@@ -1882,6 +2192,28 @@ impl WatchFolders {
     }
 }
 
+/// Pauses every rule except the one for `folder` (found by path, old path
+/// or folder id).
+fn pause_other_rules(
+    rules: &mut [WatchFolderRule],
+    folder: &Path,
+    renamed_from: Option<&Path>,
+    dir_id: Option<(u32, u64)>,
+) {
+    let folder_s = folder.to_string_lossy();
+    let old_s = renamed_from.map(|p| p.to_string_lossy().into_owned());
+    for r in rules.iter_mut() {
+        let this_one = same_folder_path(&r.path, &folder_s)
+            || old_s
+                .as_deref()
+                .is_some_and(|o| same_folder_path(&r.path, o))
+            || (dir_id.is_some_and(|(v, i)| v != 0 && i != 0) && r.dir_id == dir_id);
+        if !this_one {
+            r.enabled = false;
+        }
+    }
+}
+
 fn format_elapsed(elapsed: Duration) -> String {
     let secs = elapsed.as_secs_f64();
     if secs < 1.0 {
@@ -1891,13 +2223,13 @@ fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
-fn show_watch_batch_card(app: &AppHandle, b: WatchBatch) {
+fn show_watch_batch_card(app: &AppHandle, b: WatchBatch, open_video: bool) {
     let total_events =
         b.counts.done + b.counts.failed + b.counts.no_ffmpeg + b.counts.stopped + b.large;
     if total_events == 0 {
         return;
     }
-    if b.counts.no_ffmpeg > 0 {
+    if open_video {
         crate::tray::open_settings(app, "video");
     }
     let elapsed = b.started_at.elapsed();
@@ -2612,5 +2944,213 @@ mod tests {
                 .active_jobs,
             0
         );
+    }
+
+    fn recycling_rule(wf: &Arc<WatchFolders>, id: &str, folder: &Path) {
+        wf.rules.lock().unwrap().push(WatchFolderRule {
+            id: id.into(),
+            enabled: true,
+            path: folder.to_string_lossy().into_owned(),
+            dir_id: file_index_id(folder),
+            target_format: "webp".into(),
+            recycle_original: true,
+            overwrite: false,
+            allow_large: false,
+            options: serde_json::Map::new(),
+        });
+    }
+
+    fn settle_now(wf: &Arc<WatchFolders>, rule_id: &str, path: &Path) {
+        let stamp = safe_source_stamp(path).unwrap();
+        wf.on_file_settled(
+            None,
+            SettledFile {
+                rule_id: rule_id.into(),
+                path: path.to_path_buf(),
+                stamp,
+                cold_start: false,
+            },
+        );
+    }
+
+    fn wait_until(what: &str, ok: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !ok() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(windows)]
+    fn set_hidden(path: &Path, hidden: bool) {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+        };
+        let w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let attrs = if hidden {
+            FILE_ATTRIBUTE_HIDDEN
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        unsafe { SetFileAttributesW(w.as_ptr(), attrs) };
+    }
+
+    /// Adding a folder leaves what was there alone, whatever happens to it
+    /// later: renaming an old file, un-hiding it, or touching file 2,001+
+    /// never converts it (with "Move to Recycle Bin" that used to bin the
+    /// original). A file dropped in afterwards still converts.
+    #[cfg(windows)]
+    #[test]
+    fn files_present_when_a_folder_is_added_are_never_converted() {
+        let (wf, _data) = test_harness();
+        let dir = non_appdata_tempdir();
+        let folder = dir.path().join("Existing");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..2_050 {
+            std::fs::write(folder.join(format!("filler{i:04}.txt")), b"x").unwrap();
+        }
+        let renamed_src = folder.join("zz-rename-me.png");
+        write_tiny_png(&renamed_src, [1, 2, 3, 255]);
+        let hidden = folder.join("zz-hidden.png");
+        write_tiny_png(&hidden, [4, 5, 6, 255]);
+        set_hidden(&hidden, true);
+        let late = folder.join("zzz-late.png");
+        write_tiny_png(&late, [7, 8, 9, 255]);
+
+        recycling_rule(&wf, "r-old", &folder);
+        wf.baseline_existing_files("r-old", &folder);
+
+        // Every entry, the hidden one and those past 2,000 included, is known
+        // from its directory entry alone.
+        let listing = settle::list_dir(&folder).unwrap();
+        assert!(listing.len() > 2_050);
+        assert!(listing.iter().all(|e| wf.already_handled("r-old", e)));
+
+        let renamed = folder.join("renamed.png");
+        std::fs::rename(&renamed_src, &renamed).unwrap();
+        settle_now(&wf, "r-old", &renamed);
+        set_hidden(&hidden, false);
+        settle_now(&wf, "r-old", &hidden);
+        settle_now(&wf, "r-old", &late);
+
+        // A new file in the same folder converts (and is recycled).
+        let fresh = folder.join("fresh.png");
+        write_tiny_png(&fresh, [9, 9, 9, 255]);
+        settle_now(&wf, "r-old", &fresh);
+        wait_until("the new file to convert", || {
+            folder.join("fresh.webp").is_file()
+        });
+        wait_until("jobs to finish", || {
+            wf.live
+                .lock()
+                .unwrap()
+                .get("r-old")
+                .map_or(0, |l| l.active_jobs)
+                == 0
+        });
+
+        for old in [&renamed, &hidden, &late] {
+            assert!(old.is_file(), "{old:?} must stay");
+            assert!(
+                !old.with_extension("webp").exists(),
+                "{old:?} must not convert"
+            );
+        }
+        assert!(
+            wf.store.lock().unwrap().rules["r-old"].contains_key("renamed.png"),
+            "the record follows the rename"
+        );
+    }
+
+    /// A settled file the full conversion queue cannot take goes back to the
+    /// settle list (it used to be dropped silently).
+    #[test]
+    fn a_full_queue_sends_the_file_back_instead_of_dropping_it() {
+        let registry = Arc::new(ConverterRegistry::standard());
+        let rc = RenameConvert::new(Arc::clone(&registry));
+        let wf = WatchFolders::with_queue_cap(registry, rc, 0);
+        let data = tempfile::tempdir().unwrap();
+        wf.set_data_dir(data.path().to_path_buf());
+        let (tx, rx) = std::sync::mpsc::channel();
+        wf.raw_tx.set(tx).unwrap();
+        assert!(!wf.queue_has_room());
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Full");
+        std::fs::create_dir_all(&folder).unwrap();
+        recycling_rule(&wf, "r-full", &folder);
+        let png = folder.join("waiting.png");
+        write_tiny_png(&png, [3, 3, 3, 255]);
+        settle_now(&wf, "r-full", &png);
+
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            RawWatchMsg::Arrival { path, delay, .. } => {
+                assert_eq!(path, png);
+                assert_eq!(delay, Some(QUEUE_FULL_RETRY));
+            }
+            other => panic!("expected the file back in the settle list, got {other:?}"),
+        }
+        assert_eq!(wf.live.lock().unwrap()["r-full"].active_jobs, 0);
+        assert!(png.is_file());
+    }
+
+    /// A new `X.webp!` folder made while the master switch is off runs on
+    /// its own: other folders stay paused instead of resuming.
+    #[test]
+    fn a_new_bang_folder_resumes_only_itself() {
+        let rule = |id: &str, path: &str| WatchFolderRule {
+            id: id.into(),
+            path: path.into(),
+            ..WatchFolderRule::default()
+        };
+        let mut rules = vec![
+            rule("a", "D:/Photos/Paused"),
+            rule("b", "D:/Photos/Old.webp!"),
+            rule("c", "E:/Other"),
+        ];
+        pause_other_rules(
+            &mut rules,
+            Path::new("D:/Photos/New.webp!"),
+            Some(Path::new("D:/Photos/Old.webp!")),
+            None,
+        );
+        let enabled: Vec<bool> = rules.iter().map(|r| r.enabled).collect();
+        assert_eq!(enabled, [false, true, false]);
+    }
+
+    /// A rule removed while its folder was out of reach (USB drive out)
+    /// leaves a note; the badge comes off when the folder is back, unless a
+    /// rule watches that folder again.
+    #[test]
+    fn a_badge_left_on_an_offline_folder_is_removed_when_it_is_back() {
+        let (wf, _data) = test_harness();
+        let dir = tempfile::tempdir().unwrap();
+        let icons = tempfile::tempdir().unwrap();
+        let ico = badge::ensure_format_ico(icons.path(), "webp").unwrap();
+        let away = dir.path().join("OnTheStick");
+        let kept = dir.path().join("WatchedAgain");
+
+        wf.strip_badge_or_remember(&away);
+        wf.strip_badge_or_remember(&kept);
+        wf.strip_badge_or_remember(&away);
+        assert_eq!(wf.store.lock().unwrap().pending_badge_cleanup.len(), 2);
+
+        // Not back yet: nothing happens, the note stays.
+        wf.clean_pending_badges();
+        assert_eq!(wf.store.lock().unwrap().pending_badge_cleanup.len(), 2);
+
+        for folder in [&away, &kept] {
+            std::fs::create_dir_all(folder).unwrap();
+            assert!(badge::apply_desktop_ini(folder, &ico, "ZeroConverter: WEBP").unwrap());
+        }
+        recycling_rule(&wf, "r-again", &kept);
+        wf.clean_pending_badges();
+        assert!(!away.join("desktop.ini").exists(), "stale badge removed");
+        assert!(
+            kept.join("desktop.ini").exists(),
+            "a watched folder keeps it"
+        );
+        assert!(wf.store.lock().unwrap().pending_badge_cleanup.is_empty());
     }
 }
