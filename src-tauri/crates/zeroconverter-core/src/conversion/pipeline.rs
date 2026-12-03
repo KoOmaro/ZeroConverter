@@ -260,19 +260,35 @@ impl ConversionPipeline {
             res
         });
 
+        // Why the original stayed, when it was meant to go.
+        let mut kept: Option<String> = None;
         if let Some((input_path, output_path)) = recycle_req {
             let in_p = Path::new(&input_path);
             let out_p = Path::new(&output_path);
             if out_p.is_file() && !crate::conversion::output_naming::is_same_file(in_p, out_p) {
-                if let Some((recyclable_input, recycler)) = manager.take_recyclable_input(&job_id) {
-                    let _ = run_blocking(move || {
-                        let _ = recycler(&recyclable_input);
-                        Ok(())
-                    })
-                    .await;
-                }
+                let manager = Arc::clone(&manager);
+                let job_id = job_id.clone();
+                // `None`: another job still reads the file and recycles it later.
+                let outcome = run_blocking(move || {
+                    Ok(manager
+                        .take_recyclable_input(&job_id)
+                        .map(|(input, recycler)| recycler(&input)))
+                })
+                .await;
+                kept = match outcome {
+                    Ok(Some(Err(reason))) => Some(reason),
+                    Err(e) => Some(e.to_string()),
+                    Ok(_) => None,
+                };
             }
         }
+        let result = match (result, kept) {
+            (Ok(mut res), Some(reason)) => {
+                res.message = format!("{}; original kept: {reason}", res.message);
+                Ok(res)
+            }
+            (result, _) => result,
+        };
 
         // 8. Finalize State
         match &result {

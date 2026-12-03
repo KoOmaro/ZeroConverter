@@ -67,8 +67,116 @@ async fn setup() -> (ConversionPipeline, Arc<JobManager>) {
     let registry = Arc::new(registry);
     let pipeline = ConversionPipeline::new(registry);
     let broadcaster = Arc::new(JobBroadcaster::new(Box::new(|_| serde_json::Value::Null)));
-    let manager = Arc::new(JobManager::new(broadcaster));
+    // Deletes the temp file directly so test runs never fill the Recycle Bin.
+    let manager = Arc::new(JobManager::with_recycler(
+        broadcaster,
+        Arc::new(|path| std::fs::remove_file(path).map_err(|e| e.to_string())),
+    ));
     (pipeline, manager)
+}
+
+/// The mock pipeline with a manager built by `JobManager::new`, or with a
+/// recycler that always fails with `reason`.
+fn setup_with(reason: Option<&'static str>) -> (ConversionPipeline, Arc<JobManager>) {
+    let mut registry = ConverterRegistry::new();
+    registry.register(AssetFamily::Audio, Arc::new(MockHandler));
+    let pipeline = ConversionPipeline::new(Arc::new(registry));
+    let broadcaster = Arc::new(JobBroadcaster::new(Box::new(|_| serde_json::Value::Null)));
+    let manager = match reason {
+        None => JobManager::new(broadcaster),
+        Some(reason) => {
+            JobManager::with_recycler(broadcaster, Arc::new(move |_| Err(reason.into())))
+        }
+    };
+    (pipeline, Arc::new(manager))
+}
+
+async fn run_recycling(
+    pipeline: &ConversionPipeline,
+    manager: &Arc<JobManager>,
+    input: &Path,
+    output: &Path,
+) -> ConversionResult {
+    let req = make_request(
+        AssetFamily::Audio,
+        input,
+        output,
+        "mp3",
+        Some(serde_json::json!({ "recycle_original": true })),
+    );
+    let job_id = manager.create_job(req.clone());
+    manager.update_status(&job_id, JobStatus::Pending).unwrap();
+    pipeline
+        .run(req, job_id, manager.clone(), CancellationToken::new())
+        .await
+        .unwrap()
+}
+
+/// `JobManager::new` used to delete the original permanently.
+#[tokio::test]
+async fn a_manager_without_a_recycler_keeps_the_original_and_says_so() {
+    let (pipeline, manager) = setup_with(None);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("keep.wav");
+    std::fs::write(&input, b"original").unwrap();
+    let res = run_recycling(&pipeline, &manager, &input, &dir.path().join("keep.mp3")).await;
+    assert!(res.success);
+    assert!(input.is_file(), "no recycler: the original must stay");
+    assert!(
+        res.message
+            .contains("original kept: no Recycle Bin is configured"),
+        "{}",
+        res.message
+    );
+}
+
+/// A failed recycle used to be dropped silently.
+#[tokio::test]
+async fn a_failed_recycle_is_reported_in_the_result() {
+    let (pipeline, manager) = setup_with(Some("the file is open in another program"));
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("busy.wav");
+    std::fs::write(&input, b"original").unwrap();
+    let res = run_recycling(&pipeline, &manager, &input, &dir.path().join("busy.mp3")).await;
+    assert!(res.success);
+    assert!(input.is_file());
+    assert!(
+        res.message
+            .ends_with("; original kept: the file is open in another program"),
+        "{}",
+        res.message
+    );
+    let job = manager.list_all_jobs().pop().unwrap();
+    assert_eq!(job.result.unwrap().message, res.message);
+}
+
+/// The same file named two ways (`sub\..\a.wav` and `a.wav`) was two files
+/// to the old lowercase string compare, so the first job to finish offered
+/// it for recycling while the second still needed it.
+#[test]
+fn a_source_named_two_ways_is_not_recycled_while_another_job_needs_it() {
+    let broadcaster = Arc::new(JobBroadcaster::new(Box::new(|_| serde_json::Value::Null)));
+    let manager = JobManager::new(broadcaster);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+    let input = dir.path().join("shared.wav");
+    std::fs::write(&input, b"shared-source").unwrap();
+    let other_name = dir.path().join("sub").join("..").join("shared.wav");
+    let out = dir.path().join("s.mp3");
+
+    let job1 = manager.create_job(make_request(AssetFamily::Audio, &input, &out, "mp3", None));
+    let job2 = manager.create_job(make_request(
+        AssetFamily::Audio,
+        &other_name,
+        &out,
+        "mp3",
+        None,
+    ));
+    assert!(
+        manager.take_recyclable_input(&job1).is_none(),
+        "job2 still reads the same file"
+    );
+    assert!(manager.take_recyclable_input(&job2).is_some());
 }
 
 #[tokio::test]

@@ -39,8 +39,8 @@ fn default_job_concurrency() -> usize {
 }
 
 /// Disposes of a source file after its conversion succeeds and no other job
-/// still needs it. Production wires the OS Recycle Bin; tests delete the temp
-/// file directly so test runs never fill the user's Recycle Bin.
+/// still needs it. Production wires the OS Recycle Bin; tests that recycle
+/// pass their own. `JobManager::new` has none and keeps every original.
 pub type Recycler = Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
 
 pub struct JobManager {
@@ -56,10 +56,13 @@ pub struct JobManager {
 }
 
 impl JobManager {
+    /// A manager that never disposes of an original: a request to send it to
+    /// the Recycle Bin keeps the file and says so in the result. Production
+    /// passes the real Recycle Bin through `with_recycler`.
     pub fn new(broadcaster: Arc<JobBroadcaster>) -> Self {
         Self::with_recycler(
             broadcaster,
-            Arc::new(|path| std::fs::remove_file(path).map_err(|e| e.to_string())),
+            Arc::new(|_| Err("no Recycle Bin is configured".to_string())),
         )
     }
 
@@ -207,23 +210,31 @@ impl JobManager {
 
     /// Releases this job's input guard and, if no other queued or running job
     /// still reads the same input file, returns the path and recycler so the
-    /// caller can send the source to the Recycle Bin off the async runtime.
+    /// caller can send the source to the Recycle Bin. Inputs are compared by
+    /// their resolved paths (`sub\..\a.wav` and `A.WAV` are one file), which
+    /// reads the disk: call it off the async runtime.
     pub fn take_recyclable_input(&self, id: &str) -> Option<(std::path::PathBuf, Recycler)> {
-        let mut jobs = self.jobs.lock().unwrap();
-        let input = {
-            let job = jobs.get_mut(id)?;
-            job.input_released = true;
-            job.request.input_path.clone()
+        let (input, others) = {
+            let mut jobs = self.jobs.lock().unwrap();
+            let input = {
+                let job = jobs.get_mut(id)?;
+                job.input_released = true;
+                job.request.input_path.clone()
+            };
+            self.input_guards.lock().unwrap().remove(id);
+            let others: Vec<String> = jobs
+                .values()
+                .filter(|other| {
+                    other.id != id && !other.status.is_terminal() && !other.input_released
+                })
+                .map(|other| other.request.input_path.clone())
+                .collect();
+            (std::path::PathBuf::from(input), others)
         };
-        self.input_guards.lock().unwrap().remove(id);
-        let key = input.to_lowercase().replace('\\', "/");
-        let still_needed = jobs.values().any(|other| {
-            other.id != id
-                && !other.status.is_terminal()
-                && !other.input_released
-                && other.request.input_path.to_lowercase().replace('\\', "/") == key
+        let still_needed = others.iter().any(|other| {
+            crate::conversion::output_naming::is_same_file(&input, std::path::Path::new(other))
         });
-        (!still_needed).then(|| (std::path::PathBuf::from(input), Arc::clone(&self.recycler)))
+        (!still_needed).then(|| (input, Arc::clone(&self.recycler)))
     }
 
     pub fn get_job(&self, id: &str) -> Option<ConversionJob> {
