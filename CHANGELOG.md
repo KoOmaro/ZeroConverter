@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A damaged or crafted AVIF file whose boxes claim more data than the file holds is refused with a clear error instead of reserving gigabytes of memory.
+- Gray AVIF images with transparency (as libavif writes them) now convert instead of failing with "alpha channel carries incompatible color matrix".
+- AVIF images that ask to be cropped, rotated or mirrored (`clap`, `irot`, `imir`) now convert the way they are shown in other viewers, instead of uncropped or sideways; a file that needs a property ZeroConverter cannot apply is refused with a clear message.
+- Converting audio with invalid (NaN or infinite) samples to Ogg Vorbis no longer produces loud noise; those samples become silence.
+- Very narrow or very short GIFs (such as 4×600) convert to video again: small frames are enlarged only up to 4096 pixels on the long side and padded the rest of the way.
+- When **Move to Recycle Bin** cannot move an original, the result now says "original kept" and why, instead of staying silent. An original is never deleted permanently when no Recycle Bin is available.
+- The `vorbis_rs` license notice is now included in the third-party licenses shipped with the app.
+
 ## 0.2.1
 
 ### Fixed
