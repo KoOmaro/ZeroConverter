@@ -226,14 +226,9 @@ pub fn plan_container(
         {
             // Hardware and Media Foundation H.264 encoders reject frames below
             // 64x64 (common in emoji/sprite GIFs); scale proportionally with
-            // nearest-neighbor to keep pixel edges sharp.
-            let factor = H264_MIN_SIDE.div_ceil(dw.min(dh).max(1));
-            let w = (dw * factor).div_ceil(2) * 2;
-            let h = (dh * factor).div_ceil(2) * 2;
-            codec_args.extend([
-                "-filter:v:0".into(),
-                format!("scale={w}:{h}:flags=neighbor"),
-            ]);
+            // nearest-neighbor to keep pixel edges sharp. A side still short
+            // after the capped scale is padded, centred, instead.
+            codec_args.extend(["-filter:v:0".into(), small_frame_filter(dw, dh)]);
         } else if plan.video_encoder.is_some() && (dw % 2 == 1 || dh % 2 == 1) {
             codec_args.extend([
                 "-filter:v:0".into(),
@@ -307,6 +302,27 @@ pub fn plan_container(
 }
 
 /// `-ar` and `-ac 1` for the sample rate and mono asked for, if any.
+/// Filter that brings a frame with a side under 64 up to at least 64x64:
+/// a whole-number nearest-neighbour upscale whose long side stays within
+/// 4096 (encoders refuse very long frames: a 4x600 GIF scaled to 64x9600
+/// failed), then centred padding for whatever is still short.
+fn small_frame_filter(w: u32, h: u32) -> String {
+    const MIN_SIDE: u32 = 64;
+    const MAX_UPSCALED_SIDE: u32 = 4096;
+    let factor = MIN_SIDE
+        .div_ceil(w.min(h).max(1))
+        .min(MAX_UPSCALED_SIDE / w.max(h).max(1))
+        .max(1);
+    let (sw, sh) = (w * factor, h * factor);
+    let even = |v: u32| v.div_ceil(2) * 2;
+    if sw >= MIN_SIDE && sh >= MIN_SIDE {
+        format!("scale={}:{}:flags=neighbor", even(sw), even(sh))
+    } else {
+        let (pw, ph) = (even(sw.max(MIN_SIDE)), even(sh.max(MIN_SIDE)));
+        format!("scale={sw}:{sh}:flags=neighbor,pad={pw}:{ph}:(ow-iw)/2:(oh-ih)/2")
+    }
+}
+
 fn audio_shape_args(options: &AudioOptions) -> Vec<String> {
     let mut a = Vec::new();
     if let Some(rate) = options.sample_rate {
@@ -682,6 +698,37 @@ mod tests {
         let mov_enc = plan_container(Container::Webm, &m, None, 90, None);
         assert!(mov_enc.args.contains(&"-filter:v:0".to_string()));
         assert!(!enc.args.contains(&"-filter:v:0".to_string()));
+    }
+
+    fn small_gif_filter(width: u32, height: u32) -> String {
+        let m = parse(&format!(
+            r#"{{"streams":[{{"index":0,"codec_type":"video","codec_name":"gif","width":{width},"height":{height}}}],"format":{{}}}}"#
+        ))
+        .unwrap();
+        let plan = plan_container(Container::Mp4, &m, None, 90, None);
+        let at = plan.args.iter().position(|a| a == "-filter:v:0").unwrap();
+        plan.args[at + 1].clone()
+    }
+
+    /// A 4x600 GIF was scaled by its short side to 64x9600, which the encoder
+    /// refused. The long side now caps the scale and the short one is padded.
+    #[test]
+    fn small_gifs_reach_64_pixels_without_a_long_side_over_4096() {
+        assert_eq!(
+            small_gif_filter(4, 600),
+            "scale=24:3600:flags=neighbor,pad=64:3600:(ow-iw)/2:(oh-ih)/2"
+        );
+        assert_eq!(
+            small_gif_filter(1200, 16),
+            "scale=3600:48:flags=neighbor,pad=3600:64:(ow-iw)/2:(oh-ih)/2"
+        );
+        assert_eq!(small_gif_filter(16, 16), "scale=64:64:flags=neighbor");
+        assert_eq!(small_gif_filter(468, 60), "scale=936:120:flags=neighbor");
+        // Already longer than the cap: no upscale, only padding.
+        assert_eq!(
+            small_gif_filter(5000, 10),
+            "scale=5000:10:flags=neighbor,pad=5000:64:(ow-iw)/2:(oh-ih)/2"
+        );
     }
 
     #[test]
