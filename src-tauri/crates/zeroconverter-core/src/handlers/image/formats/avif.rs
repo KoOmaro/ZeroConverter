@@ -32,6 +32,8 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix};
 
+mod container;
+
 const MAX_COMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 pub static MODULE: ImageFormatModule = ImageFormatModule {
@@ -83,7 +85,10 @@ fn parse_container(path: &Path) -> Result<ParsedAvif, AppError> {
             "AVIF file is larger than {MAX_COMPRESSED_BYTES} bytes"
         )));
     }
-    let mut reader = BufReader::new(file.take(MAX_COMPRESSED_BYTES + 1));
+    // avif-parse trusts box sizes for its allocations; check them first.
+    let mut reader = BufReader::new(file);
+    container::inspect(&mut reader, len)?;
+    let mut reader = reader.take(len);
     let data = avif_parse::read_avif(&mut reader).map_err(map_parse_error)?;
     let meta = data.primary_item_metadata().map_err(map_parse_error)?;
     let width = meta.max_frame_width.get();
@@ -1188,6 +1193,62 @@ mod tests {
             "unexpected error: {err:?}"
         );
         assert!(!out.exists());
+    }
+
+    /// A 76-byte file whose `mdat` header claims `claimed` bytes (64-bit size).
+    fn mdat_claiming(claimed: u64) -> Vec<u8> {
+        let mut bytes = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf".to_vec();
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(b"mdat");
+        bytes.extend_from_slice(&claimed.to_be_bytes());
+        bytes.resize(76, 0);
+        bytes
+    }
+
+    /// avif-parse reserved memory for the size an `mdat` header claimed (4 GiB
+    /// or 64 GiB from 76 bytes) and panicked in debug builds.
+    #[test]
+    fn box_claiming_more_than_the_file_is_rejected_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.png");
+        for claimed in [1u64 << 32, 1u64 << 36] {
+            let path = dir.path().join(format!("claim_{claimed}.avif"));
+            std::fs::write(&path, mdat_claiming(claimed)).unwrap();
+            for err in [
+                dimensions(&path).unwrap_err(),
+                decode(&path).unwrap_err(),
+                ImageConverterHandler
+                    .validate(&request(&path, &out, "png"))
+                    .unwrap_err(),
+            ] {
+                assert!(
+                    matches!(&err, AppError::Probe(m) if m.contains("`mdat` box claims")),
+                    "unexpected error: {err:?}"
+                );
+            }
+            assert!(!out.exists());
+        }
+    }
+
+    /// The same check holds for boxes inside `meta`: an `iloc` claiming more
+    /// than its parent holds is refused before avif-parse sizes a buffer by it.
+    #[test]
+    fn nested_box_claiming_more_than_its_parent_is_rejected() {
+        let mut bytes = encode(&pixels(), &ImageOptions::default()).unwrap();
+        let at = bytes
+            .windows(4)
+            .position(|w| w == b"iloc")
+            .expect("encoder writes an iloc box")
+            - 4;
+        bytes[at..at + 4].copy_from_slice(&0x7FFF_FFF0u32.to_be_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("iloc.avif");
+        std::fs::write(&path, &bytes).unwrap();
+        let err = dimensions(&path).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Probe(m) if m.contains("`iloc` box claims")),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]
