@@ -922,6 +922,37 @@ impl WatchFolders {
         self.upsert_rule(app, rule, true)
     }
 
+    /// Making a new `X.webp!` folder while the master switch is off turns
+    /// it on for that folder only: every other folder stays paused (it is
+    /// paused on its own now), instead of all of them resuming.
+    pub fn enable_only_for(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        folder: &Path,
+        renamed_from: Option<&Path>,
+    ) -> Result<(), String> {
+        self.wait_ready();
+        let _one_at_a_time = self.toggle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.enabled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        pause_other_rules(
+            &mut self.rules.lock().unwrap_or_else(|e| e.into_inner()),
+            folder,
+            renamed_from,
+            file_index_id(folder),
+        );
+        self.enabled.store(true, Ordering::Relaxed);
+        let res = crate::settings::save(app, |s| {
+            s.auto_convert_folders = true;
+            s.watch_folders = self.rules.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        });
+        self.reconcile_watchers_and_badges(Some(app));
+        crate::tray::refresh(app);
+        emit_changed(app);
+        res
+    }
+
     fn relocate_descendants_only(&self, old_dir: &Path, new_dir: &Path) {
         let root_tok = self.root_token();
         let mut gen_updates = Vec::new();
@@ -2056,6 +2087,28 @@ impl WatchFolders {
     }
 }
 
+/// Pauses every rule except the one for `folder` (found by path, old path
+/// or folder id).
+fn pause_other_rules(
+    rules: &mut [WatchFolderRule],
+    folder: &Path,
+    renamed_from: Option<&Path>,
+    dir_id: Option<(u32, u64)>,
+) {
+    let folder_s = folder.to_string_lossy();
+    let old_s = renamed_from.map(|p| p.to_string_lossy().into_owned());
+    for r in rules.iter_mut() {
+        let this_one = same_folder_path(&r.path, &folder_s)
+            || old_s
+                .as_deref()
+                .is_some_and(|o| same_folder_path(&r.path, o))
+            || (dir_id.is_some_and(|(v, i)| v != 0 && i != 0) && r.dir_id == dir_id);
+        if !this_one {
+            r.enabled = false;
+        }
+    }
+}
+
 fn format_elapsed(elapsed: Duration) -> String {
     let secs = elapsed.as_secs_f64();
     if secs < 1.0 {
@@ -2935,5 +2988,29 @@ mod tests {
         }
         assert_eq!(wf.live.lock().unwrap()["r-full"].active_jobs, 0);
         assert!(png.is_file());
+    }
+
+    /// A new `X.webp!` folder made while the master switch is off runs on
+    /// its own: other folders stay paused instead of resuming.
+    #[test]
+    fn a_new_bang_folder_resumes_only_itself() {
+        let rule = |id: &str, path: &str| WatchFolderRule {
+            id: id.into(),
+            path: path.into(),
+            ..WatchFolderRule::default()
+        };
+        let mut rules = vec![
+            rule("a", "D:/Photos/Paused"),
+            rule("b", "D:/Photos/Old.webp!"),
+            rule("c", "E:/Other"),
+        ];
+        pause_other_rules(
+            &mut rules,
+            Path::new("D:/Photos/New.webp!"),
+            Some(Path::new("D:/Photos/Old.webp!")),
+            None,
+        );
+        let enabled: Vec<bool> = rules.iter().map(|r| r.enabled).collect();
+        assert_eq!(enabled, [false, true, false]);
     }
 }

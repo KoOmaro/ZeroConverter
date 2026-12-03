@@ -651,9 +651,9 @@ impl RenameConvert {
         }
 
         let watch_state = crate::watch_folders::state(app);
-        if !watch_state.enabled.load(Ordering::Relaxed) {
-            let _ = watch_state.set_enabled(app, true);
-        }
+        // Master switch off: on for this folder only; folders the user
+        // paused stay paused.
+        let _ = watch_state.enable_only_for(app, folder, Some(&event.old));
         let recycle_original = !self.should_keep_original(plan.modifiers.keep_original);
         match watch_state.upsert_from_explorer(
             app,
