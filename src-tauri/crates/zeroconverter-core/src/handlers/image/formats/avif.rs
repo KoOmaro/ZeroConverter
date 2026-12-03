@@ -60,8 +60,10 @@ fn sniff(header: &[u8]) -> bool {
 
 struct ParsedAvif {
     data: avif_parse::AvifData,
+    /// Coded size of the primary item, before `transforms`.
     width: u32,
     height: u32,
+    transforms: container::Transforms,
 }
 
 fn map_parse_error(err: avif_parse::Error) -> AppError {
@@ -87,7 +89,7 @@ fn parse_container(path: &Path) -> Result<ParsedAvif, AppError> {
     }
     // avif-parse trusts box sizes for its allocations; check them first.
     let mut reader = BufReader::new(file);
-    container::inspect(&mut reader, len)?;
+    let transforms = container::inspect(&mut reader, len)?;
     let mut reader = reader.take(len);
     let data = avif_parse::read_avif(&mut reader).map_err(map_parse_error)?;
     let meta = data.primary_item_metadata().map_err(map_parse_error)?;
@@ -101,16 +103,20 @@ fn parse_container(path: &Path) -> Result<ParsedAvif, AppError> {
             ));
         }
     }
+    // Refuses a crop that does not fit before any pixel is decoded.
+    transforms.output_size(width, height)?;
     Ok(ParsedAvif {
         data,
         width,
         height,
+        transforms,
     })
 }
 
+/// The size of the image as shown: after its crop and rotation.
 fn dimensions(path: &Path) -> Result<(u32, u32), AppError> {
     let parsed = parse_container(path)?;
-    Ok((parsed.width, parsed.height))
+    parsed.transforms.output_size(parsed.width, parsed.height)
 }
 
 fn decode(path: &Path) -> Result<DynamicImage, AppError> {
@@ -135,7 +141,7 @@ fn decode(path: &Path) -> Result<DynamicImage, AppError> {
         apply_alpha(&mut decoded, &alpha_pic, premultiplied)?;
     }
 
-    decoded.into_dynamic_image()
+    parsed.transforms.apply(decoded.into_dynamic_image()?)
 }
 
 fn encode(image: &DynamicImage, options: &ImageOptions) -> Result<Vec<u8>, AppError> {
@@ -1270,6 +1276,284 @@ mod tests {
                 assert!(px[0] == px[1] && px[1] == px[2], "gray stays gray: {px:?}");
             }
         }
+    }
+
+    // ── Item transforms (clap / irot / imir) ───────────────────────────────
+
+    fn be_box(kind: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(body.len() + 8)
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// Child boxes of `data` as `(kind, body)`; encoder output uses 32-bit sizes.
+    fn split_boxes(data: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < data.len() {
+            let size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            let kind: [u8; 4] = data[at + 4..at + 8].try_into().unwrap();
+            out.push((kind, data[at + 8..at + size].to_vec()));
+            at += size;
+        }
+        out
+    }
+
+    fn read_be(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0, |acc, &b| (acc << 8) | u64::from(b))
+    }
+
+    fn write_be(bytes: &mut [u8], value: u64) {
+        let n = bytes.len();
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = (value >> (8 * (n - 1 - i))) as u8;
+        }
+    }
+
+    /// Moves every file offset in an `iloc` body (version 0 or 1) by `delta`.
+    fn shift_iloc(body: &mut [u8], delta: u64) {
+        let version = body[0];
+        let (off_size, len_size) = (usize::from(body[4] >> 4), usize::from(body[4] & 0xF));
+        let (base_size, index_size) = (usize::from(body[5] >> 4), usize::from(body[5] & 0xF));
+        let count = read_be(&body[6..8]);
+        let mut at = 8;
+        for _ in 0..count {
+            at += 2 + if version == 1 { 2 } else { 0 } + 2; // id, method, data ref
+            let base = read_be(&body[at..at + base_size]);
+            if base_size > 0 {
+                write_be(&mut body[at..at + base_size], base + delta);
+            }
+            at += base_size;
+            let extents = read_be(&body[at..at + 2]);
+            at += 2;
+            for _ in 0..extents {
+                if version == 1 {
+                    at += index_size;
+                }
+                if base_size == 0 {
+                    let off = read_be(&body[at..at + off_size]);
+                    write_be(&mut body[at..at + off_size], off + delta);
+                }
+                at += off_size + len_size;
+            }
+        }
+    }
+
+    /// Adds properties to the primary item of an AVIF written by `encode`:
+    /// each is `(kind, body, essential)`.
+    fn with_properties(avif: &[u8], props: &[(&[u8; 4], Vec<u8>, bool)]) -> Vec<u8> {
+        let top = split_boxes(avif);
+        let meta = &top.iter().find(|(k, _)| k == b"meta").unwrap().1;
+        let old_meta_len = meta.len();
+        let kids = split_boxes(&meta[4..]);
+        let pitm = &kids.iter().find(|(k, _)| k == b"pitm").unwrap().1;
+        let primary = read_be(&pitm[4..6]);
+
+        let mut new_kids = Vec::new();
+        for (kind, body) in &kids {
+            if kind != b"iprp" {
+                new_kids.push((*kind, body.clone()));
+                continue;
+            }
+            let mut iprp = Vec::new();
+            let iprp_kids = split_boxes(body);
+            let ipco = &iprp_kids.iter().find(|(k, _)| k == b"ipco").unwrap().1;
+            let first_new = split_boxes(ipco).len() + 1;
+            let mut ipco = ipco.clone();
+            for (kind, body, _) in props {
+                ipco.extend(be_box(&kind[..], body));
+            }
+            iprp.extend(be_box(b"ipco", &ipco));
+            for (kind, body) in &iprp_kids {
+                if kind != b"ipma" {
+                    continue;
+                }
+                let (version, wide) = (body[0], body[3] & 1 == 1);
+                let mut ipma = body[..8].to_vec();
+                let mut at = 8;
+                for _ in 0..read_be(&body[4..8]) {
+                    let id_len = if version == 0 { 2 } else { 4 };
+                    let id = read_be(&body[at..at + id_len]);
+                    let count = usize::from(body[at + id_len]);
+                    let assoc_len = count * if wide { 2 } else { 1 };
+                    let end = at + id_len + 1 + assoc_len;
+                    if id != primary {
+                        ipma.extend_from_slice(&body[at..end]);
+                    } else {
+                        ipma.extend_from_slice(&body[at..at + id_len]);
+                        ipma.push(u8::try_from(count + props.len()).unwrap());
+                        ipma.extend_from_slice(&body[at + id_len + 1..end]);
+                        for (n, (_, _, essential)) in props.iter().enumerate() {
+                            let index = u16::try_from(first_new + n).unwrap();
+                            if wide {
+                                let v = index | if *essential { 0x8000 } else { 0 };
+                                ipma.extend_from_slice(&v.to_be_bytes());
+                            } else {
+                                let v = u8::try_from(index).unwrap()
+                                    | if *essential { 0x80 } else { 0 };
+                                ipma.push(v);
+                            }
+                        }
+                    }
+                    at = end;
+                }
+                iprp.extend(be_box(b"ipma", &ipma));
+            }
+            new_kids.push((*kind, iprp));
+        }
+        let rebuilt_len = 4 + new_kids.iter().map(|(_, b)| b.len() + 8).sum::<usize>();
+        let delta = (rebuilt_len - old_meta_len) as u64;
+        let mut new_meta = meta[..4].to_vec();
+        for (kind, mut body) in new_kids {
+            if &kind == b"iloc" {
+                shift_iloc(&mut body, delta);
+            }
+            new_meta.extend(be_box(&kind, &body));
+        }
+        let mut out = Vec::new();
+        for (kind, body) in &top {
+            if kind == b"meta" {
+                out.extend(be_box(b"meta", &new_meta));
+            } else {
+                out.extend(be_box(kind, body));
+            }
+        }
+        out
+    }
+
+    const RED: [u8; 3] = [230, 20, 20];
+    const GREEN: [u8; 3] = [20, 200, 20];
+    const BLUE: [u8; 3] = [20, 20, 230];
+    const WHITE: [u8; 3] = [240, 240, 240];
+
+    /// 32x16 with a colour per quadrant: red, green over blue, white.
+    fn quadrants() -> Vec<u8> {
+        let img = RgbImage::from_fn(32, 16, |x, y| {
+            Rgb(match (x < 16, y < 8) {
+                (true, true) => RED,
+                (false, true) => GREEN,
+                (true, false) => BLUE,
+                (false, false) => WHITE,
+            })
+        });
+        encode(&DynamicImage::ImageRgb8(img), &ImageOptions::default()).unwrap()
+    }
+
+    fn clap(width: u32, height: u32, horiz_off: i32, vert_off: i32) -> Vec<u8> {
+        [width, 1, height, 1, horiz_off as u32, 1, vert_off as u32, 1]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect()
+    }
+
+    /// Decodes `bytes` and checks its size and the colour of each corner
+    /// (top-left, top-right, bottom-left, bottom-right).
+    fn assert_corners(bytes: &[u8], size: (u32, u32), corners: [[u8; 3]; 4]) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.avif");
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(dimensions(&path).unwrap(), size);
+        let img = decode(&path).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), size);
+        let (w, h) = (size.0 - 2, size.1 - 2);
+        for ((x, y), want) in [(1, 1), (w, 1), (1, h), (w, h)].into_iter().zip(corners) {
+            let got = img.get_pixel(x, y).0;
+            assert!(
+                got.iter().zip(want).all(|(&g, w)| g.abs_diff(w) <= 45),
+                "pixel ({x},{y}) = {got:?}, want ~{want:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_quadrants_decode_as_written() {
+        assert_corners(&quadrants(), (32, 16), [RED, GREEN, BLUE, WHITE]);
+    }
+
+    /// `irot`, `imir` and `clap` were ignored: the picture came out sideways,
+    /// unmirrored or uncropped while the conversion reported success.
+    #[test]
+    fn rotation_is_applied_anticlockwise() {
+        let bytes = with_properties(&quadrants(), &[(b"irot", vec![1], true)]);
+        assert_corners(&bytes, (16, 32), [GREEN, WHITE, RED, BLUE]);
+        let bytes = with_properties(&quadrants(), &[(b"irot", vec![2], true)]);
+        assert_corners(&bytes, (32, 16), [WHITE, BLUE, GREEN, RED]);
+    }
+
+    #[test]
+    fn mirror_is_applied_about_either_axis() {
+        let bytes = with_properties(&quadrants(), &[(b"imir", vec![0], true)]);
+        assert_corners(&bytes, (32, 16), [GREEN, RED, WHITE, BLUE]);
+        let bytes = with_properties(&quadrants(), &[(b"imir", vec![1], true)]);
+        assert_corners(&bytes, (32, 16), [BLUE, WHITE, RED, GREEN]);
+    }
+
+    #[test]
+    fn clean_aperture_crops_before_rotating_and_mirroring() {
+        // The right half: centre offset (16 - 32) / 2 + 16 = 8.
+        let right = clap(16, 16, 8, 0);
+        let bytes = with_properties(&quadrants(), &[(b"clap", right.clone(), true)]);
+        assert_corners(&bytes, (16, 16), [GREEN, GREEN, WHITE, WHITE]);
+
+        // MIAF order whatever the property order: crop, rotate, then mirror.
+        let bytes = with_properties(
+            &quadrants(),
+            &[
+                (b"imir", vec![0], true),
+                (b"irot", vec![1], true),
+                (b"clap", right, true),
+            ],
+        );
+        assert_corners(&bytes, (16, 16), [WHITE, GREEN, WHITE, GREEN]);
+    }
+
+    #[test]
+    fn clean_aperture_outside_the_image_or_between_pixels_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.png");
+        let half_pixel = [33u32, 2, 16, 1, 0, 1, 0, 1]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        for prop in [clap(16, 16, 20, 0), half_pixel] {
+            let path = dir.path().join("clap.avif");
+            std::fs::write(
+                &path,
+                with_properties(&quadrants(), &[(b"clap", prop, true)]),
+            )
+            .unwrap();
+            let err = ImageConverterHandler
+                .validate(&request(&path, &out, "png"))
+                .unwrap_err();
+            assert!(
+                matches!(&err, AppError::Probe(m) if m.contains("clean-aperture")),
+                "unexpected error: {err:?}"
+            );
+        }
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn unknown_essential_property_is_refused_and_an_optional_one_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a1op.avif");
+        std::fs::write(
+            &path,
+            with_properties(&quadrants(), &[(b"a1op", vec![0], true)]),
+        )
+        .unwrap();
+        let err = dimensions(&path).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Probe(m) if m.contains("`a1op`")),
+            "unexpected error: {err:?}"
+        );
+
+        let optional = with_properties(&quadrants(), &[(b"zzzz", vec![0], false)]);
+        assert_corners(&optional, (32, 16), [RED, GREEN, BLUE, WHITE]);
     }
 
     #[test]
