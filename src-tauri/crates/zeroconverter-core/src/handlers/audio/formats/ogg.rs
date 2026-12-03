@@ -38,6 +38,16 @@ fn codec_error(error: impl std::fmt::Display) -> AppError {
 /// Maps a requested bitrate onto Vorbis's `[-0.1, 1.0]` perceptual quality
 /// scale when libvorbis's nominal VBR table has no entry for an extreme
 /// `(sample_rate, channels, bitrate)` combination (for example 512 kbps at 8 kHz).
+/// libvorbis turns a NaN into full-scale noise and an infinity into a
+/// full-scale click: a non-finite sample becomes silence instead.
+fn finite_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 fn fallback_quality(kbps: u32, channels: usize) -> f32 {
     let per_channel = (kbps as f32) / (channels.max(1) as f32);
     // ~32 kbps/ch -> 0.0, ~80 kbps/ch -> 0.5, ~200+ kbps/ch -> 1.0
@@ -130,7 +140,7 @@ pub fn encode(
                 let slice = &samples[offset * ch..(offset + take) * ch];
                 for frame in slice.chunks_exact(ch) {
                     for (c, &sample) in frame.iter().enumerate() {
-                        planar[c].push(sample.clamp(-1.0, 1.0));
+                        planar[c].push(finite_sample(sample));
                     }
                 }
                 encoder.encode_audio_block(&planar).map_err(codec_error)?;
@@ -242,6 +252,57 @@ mod tests {
         handler.validate(&req_ext).unwrap();
         assert!(handler.execute(&req_ext).unwrap().success);
         assert_eq!(probe_audio(&extreme).unwrap().sample_rate, 8_000);
+    }
+
+    /// A float WAV with NaN and infinite samples among the music used to come
+    /// out as full-scale noise: libvorbis was handed the NaN unchanged.
+    #[test]
+    fn non_finite_float_samples_do_not_turn_into_noise() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("nan.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+        for n in 0..44_100u32 {
+            let s = match n % 15 {
+                0 => f32::NAN,
+                7 => f32::INFINITY,
+                11 => f32::NEG_INFINITY,
+                _ => 0.25 * (n as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin(),
+            };
+            writer.write_sample(s).unwrap();
+            writer.write_sample(s).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let ogg = dir.path().join("nan.ogg");
+        let req = make_request(AssetFamily::Audio, &wav, &ogg, "ogg", None);
+        AudioHandler.validate(&req).unwrap();
+        assert!(AudioHandler.execute(&req).unwrap().success);
+
+        let mut peak = 0f32;
+        crate::handlers::audio::pcm::stream_pcm(&ogg, |samples, _| {
+            for s in samples {
+                // A NaN decoded back counts as the worst case.
+                peak = peak.max(if s.is_finite() {
+                    s.abs()
+                } else {
+                    f32::INFINITY
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Before, the output decoded as full-scale noise (FFmpeg) or as
+        // nothing but NaN or silence (Symphonia); the tone must survive.
+        assert!(
+            (0.1..0.6).contains(&peak),
+            "a 0.25 tone came out with peak {peak}"
+        );
     }
 
     #[test]
