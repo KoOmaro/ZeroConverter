@@ -17,3 +17,7 @@ An 8×4 CMYK JPEG (353 bytes: SOF0 with four components and an Adobe APP14 segme
 ```sh
 python -c "from PIL import Image; Image.new('CMYK',(8,4),(0,255,255,0)).save('cmyk_8x4.jpg', quality=90)"
 ```
+
+## `gray_alpha_bt601.avif`
+
+A 33×25 monochrome (4:0:0) AVIF with an alpha item, 697 bytes. The gray and alpha values ramp left to right (alpha 0, 7, 14, … 224); both AV1 streams are tagged with BT.601 matrix coefficients, as libavif writes them. It checks that a gray image with alpha is not refused for a colour-matrix mismatch. Made with FFmpeg's libaom AV1 encoder from a synthetic RGBA ramp, so it carries no third-party content.

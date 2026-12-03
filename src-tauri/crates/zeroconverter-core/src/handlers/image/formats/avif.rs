@@ -125,18 +125,13 @@ fn decode(path: &Path) -> Result<DynamicImage, AppError> {
     let premultiplied = parsed.data.premultiplied_alpha;
 
     let color_pic = decoder.decode_item(&parsed.data.primary_item)?;
-    let (mut decoded, color_mc) = picture_to_decoded(&color_pic, has_alpha)?;
+    let mut decoded = picture_to_decoded(&color_pic, has_alpha)?;
     drop(color_pic);
 
+    // Alpha is an auxiliary plane: only its luma samples are used, so the
+    // matrix its AV1 stream is tagged with does not matter.
     if let Some(alpha_bytes) = parsed.data.alpha_item.take() {
         let alpha_pic = decoder.decode_item(&alpha_bytes)?;
-        if let Some(alpha_mc) = matrix_of(&alpha_pic).filter(|&mc| mc != ColorConversion::Gbr) {
-            if color_mc.unwrap_or(ColorConversion::Gbr) != alpha_mc {
-                return Err(AppError::Execute(
-                    "Unsupported AVIF: alpha channel carries incompatible color matrix".to_string(),
-                ));
-            }
-        }
         apply_alpha(&mut decoded, &alpha_pic, premultiplied)?;
     }
 
@@ -501,10 +496,7 @@ fn expand_luma8(v: u8, range: YuvRange) -> u8 {
     }
 }
 
-fn picture_to_decoded(
-    pic: &OwnedPicture,
-    has_alpha: bool,
-) -> Result<(DecodedPixels, Option<ColorConversion>), AppError> {
+fn picture_to_decoded(pic: &OwnedPicture, has_alpha: bool) -> Result<DecodedPixels, AppError> {
     let w = u32::try_from(pic.0.p.w)
         .ok()
         .filter(|&v| v > 0)
@@ -532,7 +524,7 @@ fn picture_to_decoded(
                             out.extend_from_slice(&[g, g, g, 255]);
                         }
                     }
-                    Ok((DecodedPixels::Rgba8 { w, h, buf: out }, None))
+                    Ok(DecodedPixels::Rgba8 { w, h, buf: out })
                 } else {
                     let mut out = Vec::with_capacity(pixels);
                     for row in 0..(h as usize) {
@@ -540,7 +532,7 @@ fn picture_to_decoded(
                             out.push(expand_luma8(lum, range));
                         }
                     }
-                    Ok((DecodedPixels::Gray8 { w, h, buf: out }, None))
+                    Ok(DecodedPixels::Gray8 { w, h, buf: out })
                 }
             }
             10 | 12 => {
@@ -554,7 +546,7 @@ fn picture_to_decoded(
                             out.extend_from_slice(&[g, g, g, 65_535]);
                         }
                     }
-                    Ok((DecodedPixels::Rgba16 { w, h, buf: out }, None))
+                    Ok(DecodedPixels::Rgba16 { w, h, buf: out })
                 } else {
                     let mut out = Vec::with_capacity(pixels);
                     for row in 0..(h as usize) {
@@ -562,7 +554,7 @@ fn picture_to_decoded(
                             out.push(expand_luma16(lum, bits, range));
                         }
                     }
-                    Ok((DecodedPixels::Gray16 { w, h, buf: out }, None))
+                    Ok(DecodedPixels::Gray16 { w, h, buf: out })
                 }
             }
             other => Err(AppError::Execute(format!(
@@ -572,7 +564,6 @@ fn picture_to_decoded(
     }
 
     let conv = resolve_conversion(pic)?;
-    let recorded_mc = matrix_of(pic);
 
     match bpc {
         8 => {
@@ -598,7 +589,7 @@ fn picture_to_decoded(
             } else {
                 DecodedPixels::Rgb8 { w, h, buf: out }
             };
-            Ok((decoded, recorded_mc))
+            Ok(decoded)
         }
         10 | 12 => {
             let bits = bpc as u32;
@@ -632,7 +623,7 @@ fn picture_to_decoded(
             } else {
                 DecodedPixels::Rgb16 { w, h, buf: out }
             };
-            Ok((decoded, recorded_mc))
+            Ok(decoded)
         }
         other => Err(AppError::Execute(format!(
             "Unsupported AVIF bit depth ({other})"
@@ -1249,6 +1240,36 @@ mod tests {
             matches!(&err, AppError::Probe(m) if m.contains("`iloc` box claims")),
             "unexpected error: {err:?}"
         );
+    }
+
+    /// A monochrome image with an alpha item, both AV1 streams tagged BT.601
+    /// (as libavif writes them). The alpha matrix used to be compared with the
+    /// colour one, which monochrome reports as none, and the file was refused.
+    #[test]
+    fn gray_with_alpha_tagged_bt601_converts_with_its_alpha() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("gray.png");
+        let input = Path::new("tests/fixtures/gray_alpha_bt601.avif");
+        let handler = ImageConverterHandler;
+        let req = request(input, &out, "png");
+        handler.validate(&req).unwrap();
+        assert!(handler.execute(&req).unwrap().success);
+
+        let png = image::open(&out).unwrap().to_rgba8();
+        assert_eq!(png.dimensions(), (33, 25));
+        // The source alpha ramps 0, 7, 14, ... 224 from left to right.
+        for y in [0, 12, 24] {
+            for x in [0u32, 8, 16, 32] {
+                let px = png.get_pixel(x, y);
+                let want = i32::try_from(x * 7).unwrap();
+                assert!(
+                    (i32::from(px[3]) - want).abs() <= 12,
+                    "alpha at ({x},{y}) = {}, want ~{want}",
+                    px[3]
+                );
+                assert!(px[0] == px[1] && px[1] == px[2], "gray stays gray: {px:?}");
+            }
+        }
     }
 
     #[test]
