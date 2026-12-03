@@ -60,5 +60,5 @@ ureq = { version = "3", default-features = false, features = ["native-tls"], opt
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 
 [dev-dependencies]
-avif-serialize = "0.8"
+avif-serialize = "=0.8.8"
 tempfile = "3"
