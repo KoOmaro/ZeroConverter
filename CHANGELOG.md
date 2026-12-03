@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Parent folders of an auto-convert folder can be renamed, moved and deleted again:** watching a folder no longer locks the folders above it ("access denied" in Explorer). Renaming or moving the folder or one of its parents, even while ZeroConverter is closed, moves the folder's rule with it. Folders on USB drives no longer stop Windows from ejecting the drive safely.
+- **Files that were already in a folder stay untouched:** adding a folder now remembers every file in it, including hidden files, OneDrive files that are only online, and folders with more than 2,000 files. Renaming an old file, un-hiding it or downloading it from OneDrive no longer converts it (or sends it to the Recycle Bin).
+- **No file is skipped any more:** files that arrive while ZeroConverter is closed, while a USB drive is out or a network share is down, while a folder is paused, or during a burst of changes are converted when the folder is watched again. Large drops and **Convert existing files now** reach every file instead of stopping after the first 2,000, and nothing is dropped when many files arrive at once.
+- **No freezes from offline drives:** the tray's Auto-convert switch and the check of saved folders at start no longer hold up the window when a folder is on an offline network drive.
+- A settings file that is briefly locked (for example by an antivirus scan) is no longer replaced by default settings, which used to remove every auto-convert folder.
+- Creating a new `Name.webp!` folder while Auto-convert is switched off starts only that folder; folders you had paused stay paused.
+- Without FFmpeg, the video settings page opens once per folder instead of after every batch with a video, and those videos are converted once FFmpeg is installed.
+- Switching a folder on or off right after moving a slider no longer brings back the old slider value.
+- Removing a folder's badge keeps the folder read-only if it was read-only before, and badges left on a folder that was offline when it was removed are cleaned up when the folder is back.
+
 ## 0.2.1
 
 ### Fixed
