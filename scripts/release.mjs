@@ -104,7 +104,9 @@ fs.mkdirSync(path.join(cliDir, "licenses"), { recursive: true });
 fs.copyFileSync(cliExe, path.join(cliDir, "zeroconverter.exe"));
 fs.copyFileSync(path.join(root, "LICENSE"), path.join(cliDir, "LICENSE.txt"));
 fs.copyFileSync(path.join(root, "THIRD_PARTY_NOTICES.md"), path.join(cliDir, "THIRD_PARTY_NOTICES.md"));
+// Files only: licenses/notices/ is source for THIRD_PARTY_LICENSES.txt.
 for (const f of fs.readdirSync(path.join(root, "licenses"))) {
+  if (!fs.statSync(path.join(root, "licenses", f)).isFile()) continue;
   fs.copyFileSync(path.join(root, "licenses", f), path.join(cliDir, "licenses", f));
 }
 const cliZip = path.join(out, `${cliName}.zip`);
