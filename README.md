@@ -3,7 +3,7 @@
 <p align="center"><b>Rename a file in Explorer, and it converts.</b><br>
 A free, open-source file converter for Windows. Everything runs on your own PC.</p>
 
-<p align="center"><a href="https://github.com/ZeroFoundry/ZeroConverter/releases/latest"><b>Download for Windows</b></a></p>
+<p align="center"><a href="https://github.com/ZeroFoundry/ZeroConverter/releases/latest"><b>Download for Windows</b></a> &middot; <a href="https://discord.gg/TuhHrvcufe"><b>Join the Discord</b></a></p>
 
 <p align="center"><img src="docs/media/folder.gif" alt="Renaming a folder to Apollo.jpg converts every picture inside it" width="720"></p>
 
