@@ -43,11 +43,21 @@ fn default_job_concurrency() -> usize {
 /// pass their own. `JobManager::new` has none and keeps every original.
 pub type Recycler = Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
 
+/// Size, last write and creation time: what tells a file that changed, or a
+/// new save that took its name, from the one a job converted.
+type FileStamp = (u64, Option<SystemTime>, Option<SystemTime>);
+
+fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok(), meta.created().ok()))
+}
+
 pub struct JobManager {
     jobs: Mutex<HashMap<String, ConversionJob>>,
     cancellation_tokens: Mutex<HashMap<String, CancellationToken>>,
-    /// Each active job's input, held so nothing can replace it meanwhile.
-    input_guards: Mutex<HashMap<String, zero_fs::InputGuard>>,
+    /// Each active job's input, held so nothing can replace it meanwhile,
+    /// with its size and times as they were when the guard was taken.
+    input_guards: Mutex<HashMap<String, (zero_fs::InputGuard, FileStamp)>>,
     recycler: Recycler,
     concurrency_semaphore: Arc<Semaphore>,
     memory_semaphore: Arc<Semaphore>,
@@ -89,12 +99,14 @@ impl JobManager {
         requests: Vec<ConversionRequest>,
         pipeline: Arc<ConversionPipeline>,
     ) -> Vec<String> {
-        let mut ids = Vec::new();
         let batch_id = Uuid::new_v4().to_string();
-        for req in requests {
-            let id = self.create_job_in_batch(req.clone(), Some(batch_id.clone()));
-            ids.push(id.clone());
-
+        // Every input of the batch is registered before any job starts, so no
+        // early output can take the name of an input queued after it.
+        let ids: Vec<String> = requests
+            .into_iter()
+            .map(|req| self.create_job_in_batch(req, Some(batch_id.clone())))
+            .collect();
+        for id in &ids {
             let manager = Arc::clone(self);
             let pipeline = Arc::clone(&pipeline);
             let semaphore = Arc::clone(&self.concurrency_semaphore);
@@ -190,7 +202,8 @@ impl JobManager {
         batch_id: Option<String>,
     ) -> String {
         let id = Uuid::new_v4().to_string();
-        let guard = zero_fs::InputGuard::hold(std::path::Path::new(&request.input_path));
+        let input = std::path::Path::new(&request.input_path);
+        let guard = zero_fs::InputGuard::hold(input).zip(file_stamp(input));
         let mut job = ConversionJob::new(id.clone(), request);
         job.batch_id = batch_id;
         {
@@ -213,15 +226,24 @@ impl JobManager {
     /// caller can send the source to the Recycle Bin. Inputs are compared by
     /// their resolved paths (`sub\..\a.wav` and `A.WAV` are one file), which
     /// reads the disk: call it off the async runtime.
+    ///
+    /// The returned recycler keeps the source, with the reason, when the job
+    /// could not hold it, or when its size or times changed since: a newer
+    /// save than the one converted stays where it is.
     pub fn take_recyclable_input(&self, id: &str) -> Option<(std::path::PathBuf, Recycler)> {
-        let (input, others) = {
+        let (input, others, stamp) = {
             let mut jobs = self.jobs.lock().unwrap();
             let input = {
                 let job = jobs.get_mut(id)?;
                 job.input_released = true;
                 job.request.input_path.clone()
             };
-            self.input_guards.lock().unwrap().remove(id);
+            let stamp = self
+                .input_guards
+                .lock()
+                .unwrap()
+                .remove(id)
+                .map(|(_, stamp)| stamp);
             let others: Vec<String> = jobs
                 .values()
                 .filter(|other| {
@@ -229,12 +251,23 @@ impl JobManager {
                 })
                 .map(|other| other.request.input_path.clone())
                 .collect();
-            (std::path::PathBuf::from(input), others)
+            (std::path::PathBuf::from(input), others, stamp)
         };
         let still_needed = others.iter().any(|other| {
             crate::conversion::output_naming::is_same_file(&input, std::path::Path::new(other))
         });
-        (!still_needed).then(|| (input, Arc::clone(&self.recycler)))
+        if still_needed {
+            return None;
+        }
+        let recycler = Arc::clone(&self.recycler);
+        let checked: Recycler = Arc::new(move |path| match stamp {
+            None => Err("it was open in another program during conversion".to_string()),
+            Some(stamp) if file_stamp(path) != Some(stamp) => {
+                Err("it changed during conversion".to_string())
+            }
+            Some(_) => recycler(path),
+        });
+        Some((input, checked))
     }
 
     pub fn get_job(&self, id: &str) -> Option<ConversionJob> {
@@ -319,17 +352,32 @@ impl JobManager {
                     return Ok(OutputReservationAttempt::Protected);
                 }
             }
-            if job.id != id && !job.status.is_terminal() {
-                let input = job.request.input_path.to_lowercase().replace('\\', "/");
-                if input == key {
+            let same_batch = batch_id.is_some() && job.batch_id == batch_id;
+            // Inputs of this batch stay protected until the whole batch ends,
+            // not just while their own job runs.
+            if job.id != id && (same_batch || !job.status.is_terminal()) {
+                let input = std::path::Path::new(&job.request.input_path);
+                // Same file under another spelling (`sub\..\a.png`): the
+                // resolved paths are compared only when the names match.
+                let alias = || {
+                    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_ascii_lowercase());
+                    name(input) == name(std::path::Path::new(path))
+                        && crate::conversion::output_naming::is_same_file(
+                            input,
+                            std::path::Path::new(path),
+                        )
+                };
+                if job.request.input_path.to_lowercase().replace('\\', "/") == key || alias() {
                     return Ok(OutputReservationAttempt::Protected);
                 }
+            }
+            if job.id != id && !job.status.is_terminal() {
                 if let Some(ref res) = job.reserved_output_path {
                     if res == &key {
                         // An earlier item of this batch, still running: the
                         // later one takes the next free name, as it does once
                         // that item is done. Another batch's is a conflict.
-                        if batch_id.is_some() && job.batch_id == batch_id {
+                        if same_batch {
                             return Ok(OutputReservationAttempt::Protected);
                         }
                         return Ok(OutputReservationAttempt::AlreadyReserved);
