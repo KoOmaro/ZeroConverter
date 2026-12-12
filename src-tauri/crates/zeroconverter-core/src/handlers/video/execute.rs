@@ -462,7 +462,7 @@ fn extract_audio(
 
 #[cfg(test)]
 mod tests {
-    //! Real FFmpeg runs; each test returns early where FFmpeg is not found.
+    //! Real conversions run explicitly in CI after checking both helpers.
     //! Clips are made with encoders every FFmpeg build has (mpeg4, aac).
     use super::*;
     use crate::conversion::types::AssetFamily;
@@ -531,8 +531,9 @@ mod tests {
     /// The audit's case: a file cut off in the middle (a broken download).
     /// FFmpeg copies what is there and exits 0; that must not be a success.
     #[test]
+    #[ignore = "requires FFmpeg and FFprobe"]
     fn a_cut_off_source_fails_and_saves_nothing() {
-        let Some(ff) = ffmpeg::locate() else { return };
+        let ff = ffmpeg::locate().expect("these tests require FFmpeg and FFprobe");
         let dir = tempfile::tempdir().unwrap();
         let whole = dir.path().join("whole.mp4");
         clip_with_b_frames(&ff, &whole);
@@ -581,8 +582,9 @@ mod tests {
     /// frames both come from the main (first) stream, the one a container
     /// change keeps.
     #[test]
+    #[ignore = "requires FFmpeg and FFprobe"]
     fn a_gif_is_made_from_the_main_video_stream_only() {
-        let Some(ff) = ffmpeg::locate() else { return };
+        let ff = ffmpeg::locate().expect("these tests require FFmpeg and FFprobe");
         let dir = tempfile::tempdir().unwrap();
         let two = dir.path().join("two.mkv");
         make(
@@ -622,8 +624,9 @@ mod tests {
     /// picture, variable frame rate, a subtitle that ends long after the
     /// picture. None of them may be refused as "cut short".
     #[test]
+    #[ignore = "requires FFmpeg and FFprobe"]
     fn complete_clips_are_never_refused_as_short() {
-        let Some(ff) = ffmpeg::locate() else { return };
+        let ff = ffmpeg::locate().expect("these tests require FFmpeg and FFprobe");
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src");
         let out_dir = dir.path().join("out");
@@ -743,8 +746,9 @@ mod tests {
     /// whose only stated length is the segment's, which counts a subtitle
     /// that ends after the picture. None of them may be refused as short.
     #[test]
+    #[ignore = "requires FFmpeg and FFprobe"]
     fn estimated_or_open_ended_lengths_are_never_refused_as_short() {
-        let Some(ff) = ffmpeg::locate() else { return };
+        let ff = ffmpeg::locate().expect("these tests require FFmpeg and FFprobe");
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src");
         let out_dir = dir.path().join("out");

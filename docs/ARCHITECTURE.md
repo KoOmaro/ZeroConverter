@@ -111,7 +111,7 @@ Text lives in `src/i18n/locales/<code>.json`, one file per language (English is 
 
 - `cargo test --workspace` runs the Rust tests, including the format round trips, the architecture guards and hostile-input cases.
 - `npm run test:ui` runs the frontend's `node --test` suites (`src/application/*.test.mjs`, `scripts/*.test.mjs`) and the catalog check. `capabilitiesContract.test.mjs` runs on `src/application/fixtures/capabilities.json`, the engine's real `get_app_capabilities` output, kept in step by the Rust test `capabilities_fixture_matches_the_engine` (`api/bridge.rs`): after changing formats, routes or options, regenerate it with `ZC_UPDATE_FIXTURES=1 cargo test -p zero-converter capabilities_fixture` and commit it. `scripts/check-contrast.mjs` checks that text tokens reach 4.5:1 on every background in every theme. Frontend logic with decisions in it (submission, intake, drafts, thumbnail cache) lives in `.mjs` modules so these tests reach it; there is no React test harness. `npm run check:frontend-boundaries` covers the layering rules above.
-- `docs/scripts/verify-local.ps1` runs everything. CI (`.github/workflows/ci.yml`) runs the same checks on Windows.
+- `docs/scripts/verify-local.ps1` runs the standard checks. Windows CI also checks FFmpeg and FFprobe and runs the four video conversions separately with `cargo test -p zeroconverter-core --lib handlers::video::execute::tests:: -- --ignored` from `src-tauri/`.
 
 ## Known debt
 
