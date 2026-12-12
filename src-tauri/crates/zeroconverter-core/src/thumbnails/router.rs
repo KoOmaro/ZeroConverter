@@ -21,29 +21,12 @@ pub fn select_engine(dims: &ImageDimensions) -> ThumbnailEngine {
     }
 }
 
-/// Route thumbnail generation to the appropriate engine.
-///
-/// The caller (`cache.rs`) has already probed image dimensions and selected
-/// the engine. This function executes the decision — it does NOT re-probe
-/// dimensions or re-select the engine.
-///
-/// For `ThumbnailEngine::RustImage`, delegates to the standard Rust `image` pipeline.
-/// For `ThumbnailEngine::Oversized` (over the pixel budget), returns a
-/// controlled error: no preview is made for such images.
-pub async fn generate(
-    source_path: &Path,
-    size: u32,
-    engine: ThumbnailEngine,
-    dims: &ImageDimensions,
-) -> Result<GeneratedThumbnail, AppError> {
-    match engine {
+/// Probe and decode together on a bounded blocking worker.
+pub(super) fn generate(source_path: &Path, size: u32) -> Result<GeneratedThumbnail, AppError> {
+    let dims = crate::image_limits::read_image_dimensions(source_path)?;
+    match select_engine(&dims) {
         ThumbnailEngine::RustImage => {
-            let source = source_path.to_path_buf();
-            let (bytes, width, height) =
-                tokio::task::spawn_blocking(move || image_pipeline::process_image(&source, size))
-                    .await
-                    .map_err(|_| AppError::Internal("Thumbnail task panicked".into()))??;
-
+            let (bytes, width, height) = image_pipeline::process_image(source_path, size)?;
             Ok(GeneratedThumbnail {
                 bytes,
                 width,

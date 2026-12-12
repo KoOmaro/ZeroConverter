@@ -2,13 +2,11 @@ use crate::app_error::AppError;
 use std::io::Cursor;
 use std::path::Path;
 
-pub fn process_image(
+/// Called after the router checks the preview pixel limit.
+pub(super) fn process_image(
     source_path: &Path,
     requested_size: u32,
 ) -> Result<(Vec<u8>, u32, u32), AppError> {
-    // Reject oversized images before full pixel decode
-    crate::image_limits::validate_image_dimensions(source_path)?;
-
     // Decoded the way conversion decodes it: the module the content names,
     // with its EXIF orientation applied, so the preview shows the output.
     let img = crate::handlers::image::formats::decode_file(source_path)?;

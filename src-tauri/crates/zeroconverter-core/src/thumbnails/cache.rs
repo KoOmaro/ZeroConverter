@@ -1,5 +1,4 @@
 use crate::app_error::AppError;
-use crate::image_limits::read_image_dimensions;
 use crate::thumbnails::key::{cache_dir_version, generate_cache_key, ThumbnailEngine};
 use crate::thumbnails::router;
 use std::collections::HashMap;
@@ -78,28 +77,15 @@ pub async fn get_or_create_thumbnail(
         return Err(AppError::Io("Source path is not a valid file".into()));
     }
 
-    // ── Probe dimensions to determine engine ──────────────────────────
-    let dims = read_image_dimensions(source_path)?;
-    let engine = router::select_engine(&dims);
-    if engine == ThumbnailEngine::Oversized {
-        // No preview exists for it: report the router's error without touching
-        // the cache, the in-flight map or the semaphore.
-        return Err(
-            match router::generate(source_path, size, engine, &dims).await {
-                Err(e) => e,
-                Ok(_) => AppError::Internal("Oversized image produced a preview".into()),
-            },
-        );
-    }
-
-    // ── Generate engine-aware cache key ───────────────────────────────
-    let cache_key = generate_cache_key(source_path, size, engine, cache_key_hint)?;
-
-    let extension = match engine {
-        ThumbnailEngine::RustImage => "png",
-        ThumbnailEngine::Oversized => "jpg",
-    };
-    let file_name = format!("{}_{}.{}", cache_key, size, extension);
+    // Only the Rust engine produces cache entries. Oversized inputs
+    // are refused on a miss, before decoding any pixels.
+    let cache_key = generate_cache_key(
+        source_path,
+        size,
+        ThumbnailEngine::RustImage,
+        cache_key_hint,
+    )?;
+    let file_name = format!("{cache_key}_{size}.png");
 
     // Versioned cache namespace (key::cache_dir_version).
     let thumbnail_dir = cache_root.join("thumbnails").join(cache_dir_version());
@@ -129,11 +115,18 @@ pub async fn get_or_create_thumbnail(
         return read_cached_dimensions(&target_path, true);
     }
 
-    let semaphore = global_semaphore();
-    let _permit = semaphore.acquire().await.ok();
-
-    // ── Delegate to router ────────────────────────────────────────────
-    let result = router::generate(source_path, size, engine, &dims).await?;
+    let permit = global_semaphore()
+        .acquire_owned()
+        .await
+        .map_err(|_| AppError::Internal("Thumbnail workers stopped".into()))?;
+    let source = source_path.to_owned();
+    // Keep the slot until the blocking work ends, even if the caller cancels.
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        router::generate(&source, size)
+    })
+    .await
+    .map_err(|_| AppError::Internal("Thumbnail task panicked".into()))??;
 
     zero_fs::write_atomic(&target_path, &result.bytes, SyncPolicy::Disposable)
         .map_err(|e| AppError::Io(format!("Failed to write thumbnail: {}", e)))?;
@@ -266,6 +259,29 @@ mod tests {
 
         let result = get_or_create_thumbnail(&cache_root, dir.path(), 256, None).await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn preview_hit_skips_the_dimension_probe() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("photo.heic");
+        // The header alone cannot pass a dimension probe.
+        std::fs::write(&source, b"\0\0\0\x14ftypheic\0\0\0\0mif1").unwrap();
+        let key = generate_cache_key(&source, 32, ThumbnailEngine::RustImage, Some("v1")).unwrap();
+        let cache = dir.path().join("thumbnails").join(cache_dir_version());
+        std::fs::create_dir_all(&cache).unwrap();
+        image::RgbImage::new(4, 4)
+            .save(cache.join(format!("{key}_32.png")))
+            .unwrap();
+        assert!(
+            get_or_create_thumbnail(dir.path(), &source, 32, Some("v1"))
+                .await
+                .unwrap()
+                .cache_hit
+        );
+        assert!(get_or_create_thumbnail(dir.path(), &source, 32, Some("v2"))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

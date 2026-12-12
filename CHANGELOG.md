@@ -10,6 +10,7 @@
 - SVG drawings open even when they start with a UTF-8 byte order mark or a character crosses the end of the header sample.
 - Converting an AVIF photo now keeps its camera details, date and location in formats that support EXIF.
 - KTX2 textures made from sRGB-tagged PNGs keep the right brightness and transparency.
+- Large HEIC photos now wait for available memory, and cached previews open without reloading the whole photo.
 
 ## 0.2.4
 
