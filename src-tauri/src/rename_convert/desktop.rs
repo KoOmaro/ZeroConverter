@@ -224,17 +224,20 @@ pub fn restore(path: PathBuf, spot: Spot) {
             .spawn(move || {
                 let _place = place;
                 let started = std::time::Instant::now();
-                for _ in 0..20 {
+                for attempt in 1..=20 {
                     std::thread::sleep(std::time::Duration::from_millis(100));
-                    if shell::place(&path, &spot) {
-                        super::debug(&format!(
-                            "desktop icon placed after {:?}",
-                            started.elapsed()
-                        ));
+                    super::debug(&format!("desktop icon placement start {path:?} attempt={attempt}"));
+                    let call = std::time::Instant::now();
+                    let placed = shell::place(&path, &spot);
+                    super::debug(&format!(
+                        "desktop icon placement end {path:?} attempt={attempt} elapsed={:?} total={:?} placed={placed}",
+                        call.elapsed(), started.elapsed()
+                    ));
+                    if placed {
                         return;
                     }
                 }
-                super::debug("desktop icon not placed: Explorer did not show it in 2 s");
+                super::debug(&format!("desktop icon not placed {path:?} after {:?}", started.elapsed()));
             });
     }
     #[cfg(not(windows))]

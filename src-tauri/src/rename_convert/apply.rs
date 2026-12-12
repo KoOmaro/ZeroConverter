@@ -432,14 +432,20 @@ fn convert_then_swap(
             serde_json::Value::Object(map)
         },
     };
-    let t = Instant::now();
     registry.validate(family, &request)?;
+    super::debug(&format!("encode start {:?}", job.final_path));
+    let t = Instant::now();
     let result = crate::core::conversion::pipeline::convert(
         registry,
         &request,
         &crate::core::conversion::traits::ExecContext::default(),
-    )?;
-    super::debug(&format!("convert {:?}", t.elapsed()));
+    );
+    super::debug(&format!(
+        "encode end {:?} elapsed={:?}",
+        job.final_path,
+        t.elapsed()
+    ));
+    let result = result?;
     if !result.success {
         return Err(AppError::Execute(result.message));
     }
@@ -458,15 +464,22 @@ fn convert_then_swap(
     {
         None
     } else {
+        super::debug(&format!("desktop icon lookup start {:?}", job.current));
         let t = Instant::now();
         let spot = super::desktop::remember(&job.current);
-        super::debug(&format!("desktop icon spot read in {:?}", t.elapsed()));
+        super::debug(&format!(
+            "desktop icon lookup end {:?} elapsed={:?} found={}",
+            job.current,
+            t.elapsed(),
+            spot.is_some()
+        ));
         spot
     };
     // Asking Explorer can take a while: Quit or "off" may have come since.
     if stop() {
         return Err(AppError::Cancelled);
     }
+    super::debug(&format!("swap start {:?}", job.final_path));
     let started_swap = Instant::now();
     let replaced = || {
         AppError::Io(format!(
@@ -533,7 +546,11 @@ fn convert_then_swap(
     if let Some(id) = undo {
         super::self_renames::record_undo(&job.final_path, &job.original, id);
     }
-    super::debug(&format!("swapped {:?}", started_swap.elapsed()));
+    super::debug(&format!(
+        "swap end {:?} elapsed={:?}",
+        job.final_path,
+        started_swap.elapsed()
+    ));
     if job.keep_original {
         // The original is back under its own name, next to the new file.
         return Ok(false);
@@ -545,9 +562,13 @@ fn convert_then_swap(
     if !still_ours(&backup, identity) {
         return Ok(false);
     }
+    super::debug(&format!("recycle start {backup:?}"));
     let t = Instant::now();
     let recycled = recycle(&backup);
-    super::debug(&format!("recycle {:?}", t.elapsed()));
+    super::debug(&format!(
+        "recycle end {backup:?} elapsed={:?} recycled={recycled}",
+        t.elapsed()
+    ));
     if recycled {
         *original_at = None;
     }
