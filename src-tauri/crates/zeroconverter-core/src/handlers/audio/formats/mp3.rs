@@ -36,7 +36,8 @@ pub fn encode(
     options: &AudioOptions,
 ) -> Result<ConversionResult, AppError> {
     let spec = shape::inspect_with(input, options)?;
-    let (bitrate, kbps) = mp3_bitrate(options.bitrate_kbps.unwrap_or(320));
+    let (bitrate, _) = mp3_bitrate(options.bitrate_kbps.unwrap_or(320));
+    let mut kbps = 0;
     if spec.channels > 2 {
         return Err(AppError::Execute(
             "MP3 encoder accepts at most two channels".into(),
@@ -100,7 +101,31 @@ pub fn encode(
         output_file
             .write_all(&final_buffer)
             .map_err(|e| AppError::Io(e.to_string()))?;
-        output_file.flush().map_err(|e| AppError::Io(e.to_string()))
+        output_file
+            .flush()
+            .map_err(|e| AppError::Io(e.to_string()))?;
+        // LAME can reduce a CBR request at low sample rates. It writes
+        // frames directly (no ID3 prefix), so read the first frame's rate.
+        use std::io::Read;
+        let mut header = [0; 4];
+        std::fs::File::open(temporary)
+            .and_then(|mut f| f.read_exact(&mut header))
+            .map_err(|e| AppError::Io(e.to_string()))?;
+        let index = usize::from(header[2] >> 4);
+        let rates = if header[1] & 0x18 == 0x18 {
+            [
+                0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+            ]
+        } else {
+            [
+                0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+            ]
+        };
+        kbps = rates[index];
+        if header[0] != 0xff || header[1] & 0xe6 != 0xe2 || kbps == 0 {
+            return Err(AppError::Execute("Invalid MP3 frame header".into()));
+        }
+        Ok(())
     })?;
     Ok(success_result(
         output,
@@ -109,7 +134,7 @@ pub fn encode(
 }
 
 /// Nearest standard MP3 bitrate at or below the request (32 at least, 320
-/// at most), and that rate in kbps for the message. Every rate LAME offers
+/// at most), and that rate in kbps. Every rate LAME offers
 /// from 32 up is here, so a standard rate is written as asked. (LAME's
 /// table has no 56; it becomes 48.)
 #[cfg(feature = "mp3")]
@@ -161,6 +186,23 @@ mod tests {
             panic!("MP3 bitrate is a number")
         };
         assert_eq!(mp3_bitrate(max as u32).1, 320);
+    }
+
+    #[test]
+    fn reported_bitrate_matches_low_sample_rate_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        for (hz, index, kbps) in [(8000, 8, 64), (16000, 14, 160)] {
+            let input = crate::test_utils::create_test_wav(1, hz, 1000);
+            let out = dir.path().join(format!("{hz}.mp3"));
+            let result = encode(input.path(), &out, &AudioOptions::default()).unwrap();
+            let bytes = std::fs::read(out).unwrap();
+            assert_eq!(bytes[2] >> 4, index);
+            assert!(
+                result.message.contains(&format!("({kbps}kbps)")),
+                "{}",
+                result.message
+            );
+        }
     }
 
     #[test]

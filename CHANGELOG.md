@@ -5,6 +5,7 @@
 ### Fixed
 
 - Files with long names now save correctly in deep Windows folders.
+- MP3 results show the bitrate actually written when the encoder lowers it for low sample rates.
 
 ## 0.2.4
 
