@@ -86,7 +86,7 @@ pub fn generate_cache_key(
     path: &Path,
     size: u32,
     engine: ThumbnailEngine,
-    _cache_key_hint: Option<&str>,
+    cache_key_hint: Option<&str>,
 ) -> Result<String, AppError> {
     let metadata = fs::metadata(path)
         .map_err(|e| AppError::Io(format!("Failed to read metadata for cache key: {}", e)))?;
@@ -118,6 +118,27 @@ pub fn generate_cache_key(
 
     let mut hasher = Sha256::new();
     hasher.update(descriptor.as_bytes());
+    if let Some(hint) = cache_key_hint.filter(|hint| !hint.is_empty()) {
+        hasher.update(b"|hint=");
+        hasher.update(hint.as_bytes());
+    } else {
+        // A save can preserve both the length and the timestamp. Sample the
+        // first and last 4 KiB without reading a whole large image.
+        use std::io::{Read, Seek, SeekFrom};
+        let io = |e: std::io::Error| AppError::Io(e.to_string());
+        let mut file = fs::File::open(path).map_err(io)?;
+        let mut sample = [0; 4096];
+        hasher.update(b"|sample=");
+        for offset in [0, file_size.saturating_sub(4096).max(4096)] {
+            if offset >= file_size {
+                break;
+            }
+            file.seek(SeekFrom::Start(offset)).map_err(io)?;
+            let len = (file_size - offset).min(4096) as usize;
+            file.read_exact(&mut sample[..len]).map_err(io)?;
+            hasher.update(&sample[..len]);
+        }
+    }
     let hash = hasher.finalize();
 
     let mut hex_string = String::with_capacity(64);
@@ -165,6 +186,22 @@ mod tests {
 
     fn create_temp_file() -> NamedTempFile {
         NamedTempFile::new().unwrap()
+    }
+
+    #[test]
+    fn cache_key_tracks_hints_and_same_stamp_edits() {
+        let file = create_temp_file();
+        let key =
+            |hint| generate_cache_key(file.path(), 32, ThumbnailEngine::RustImage, hint).unwrap();
+        std::fs::write(file.path(), [0; 9000]).unwrap();
+        let time = file.as_file().metadata().unwrap().modified().unwrap();
+        assert_ne!(key(Some("before")), key(Some("after")));
+        let before = key(None);
+        let mut bytes = [0; 9000];
+        bytes[8999] = 1;
+        std::fs::write(file.path(), bytes).unwrap();
+        file.as_file().set_modified(time).unwrap();
+        assert_ne!(before, key(None));
     }
 
     #[test]
