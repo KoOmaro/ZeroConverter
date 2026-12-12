@@ -37,6 +37,7 @@
 - Watched folders now pick up edits made just after ZeroConverter saved a file or restored its original name.
 - Watched folders now notice replacement files with the same size and date when the drive supplies a different file ID.
 - Watched folders now save their history in batches to reduce disk activity during large imports.
+- Bulk renames now show one options window at a time and restore excess renames when the waiting list fills up.
 
 ## 0.2.4
 
