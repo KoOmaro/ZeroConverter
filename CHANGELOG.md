@@ -7,6 +7,7 @@
 - Files with long names now save correctly in deep Windows folders.
 - MP3 results show the bitrate actually written when the encoder lowers it for low sample rates.
 - Previews refresh after an image changes, even when its size and modified date stay the same.
+- SVG drawings open even when they start with a UTF-8 byte order mark or a character crosses the end of the header sample.
 
 ## 0.2.4
 
