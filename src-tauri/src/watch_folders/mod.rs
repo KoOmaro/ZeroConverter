@@ -342,8 +342,7 @@ impl WatchFolders {
         store.handled_by_meta(
             rule_id,
             &entry.name.to_lowercase(),
-            entry.size,
-            entry.mtime,
+            entry.metadata_stamp(),
             ffmpeg_missing,
         )
     }
@@ -1650,11 +1649,7 @@ impl WatchFolders {
         // Our own outputs, and below files already in the target format, are
         // recorded as handled: otherwise changing only the target format makes
         // the next start convert them (and recycle them).
-        if is_self_produced(
-            &settled.path,
-            Some((settled.stamp.vol, settled.stamp.index)),
-            settled.stamp.size,
-        ) {
+        if is_self_produced(&settled.path, settled.stamp) {
             self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::Converted);
             return;
         }
@@ -2143,7 +2138,6 @@ impl WatchFolders {
             token: Some(token),
             progress: None,
         };
-        record_self_produced(&final_path, &final_path);
         let conv = match convert(&self.registry, &req, &ctx) {
             Err(AppError::Io(_)) if !clobber && final_path.exists() => {
                 let (next_path, next_claim) =
@@ -2151,7 +2145,6 @@ impl WatchFolders {
                 final_path = next_path;
                 _out_claim = next_claim;
                 req.output_path = final_path.to_string_lossy().into_owned();
-                record_self_produced(&final_path, &final_path);
                 convert(&self.registry, &req, &ctx)?
             }
             other => other?,
