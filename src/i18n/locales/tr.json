@@ -446,7 +446,7 @@
       "bangFoldersOnly": "! işareti bir klasörü otomatik dönüştürme klasörü yapar.",
       "folderCollisionBody": "{{name}} adında bir klasör zaten var; bu yüzden klasörün adı {{current}} olarak kaldı.",
       "folderStillNamed": "Klasörün adı hâlâ {{name}}.",
-      "folderNoFfmpeg": "FFmpeg bekleyen: {{count}}. Açılan pencerede indirin, ardından Mevcut dosyaları şimdi dönüştür düğmesine tıklayın.",
+      "folderNoFfmpeg": "FFmpeg bekleyen dosya sayısı: {{count}}. FFmpeg’i Ayarlar’dan yüklediğinizde ZeroConverter otomatik olarak yeniden dener.",
       "folderLarge": "100 MB sınırını aştığı için atlanan: {{count}}. Dahil etmek için Ayarlar'dan 100 MB üzerindeki dosyaları dönüştür seçeneğini açın.",
       "folderStopped": "Otomatik dönüştürme duraklatıldığı veya uygulama kapandığı için durdurulan: {{count}}.",
       "icoTooLarge": "{{name}} {{width}}×{{height}} px boyutunda (ICO en çok {{max}}×{{max}} px destekler; Ayarlar'dan 256×256 içine sığdır seçeneğini kullanın).",

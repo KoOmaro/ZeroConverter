@@ -34,6 +34,11 @@
 - Selecting another photo no longer leaves the previous preview on screen if the new one is slow to load or unavailable.
 - Desktop notifications now count only the current batch and no longer report cancelled batches as successful.
 - Opening ZeroConverter no longer resets conversion preferences or watched folders when settings cannot be read.
+- Watched folders now pick up edits made just after ZeroConverter saved a file or restored its original name.
+- Watched folders now notice replacement files with the same size and date when the drive supplies a different file ID.
+- Watched folders now save their history in batches to reduce disk activity during large imports.
+- Bulk renames now show one options window at a time and restore excess renames when the waiting list fills up.
+- Watched folders now retry waiting files automatically after you install FFmpeg in ZeroConverter.
 
 ## 0.2.4
 

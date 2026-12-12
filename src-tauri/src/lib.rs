@@ -155,10 +155,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             // An options window closed any way (X, Alt+F4) counts as Cancel:
             // the file gets its old name back. After Convert the job has
-            // already left the waiting list, so this does nothing.
+            // been taken. Either way, the next request can now open.
             if let tauri::WindowEvent::Destroyed = event {
                 if let Some(id) = window.label().strip_prefix("quick-") {
-                    crate::rename_convert::state(window.app_handle()).quick_cancel(id);
+                    crate::rename_convert::state(window.app_handle())
+                        .quick_closed(window.app_handle(), id);
                 }
             }
             // Closing the main window keeps rename-to-convert running in the tray.

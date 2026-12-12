@@ -39,6 +39,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 
+const HISTORY_BATCH: usize = 128;
+const HISTORY_DELAY: Duration = Duration::from_millis(500);
 const MAX_QUEUED_WATCH_JOBS: usize = 2_000;
 /// A file that settles while the conversion queue is full waits this long in
 /// the settle list and is looked at again (never dropped).
@@ -342,8 +344,7 @@ impl WatchFolders {
         store.handled_by_meta(
             rule_id,
             &entry.name.to_lowercase(),
-            entry.size,
-            entry.mtime,
+            entry.metadata_stamp(),
             ffmpeg_missing,
         )
     }
@@ -1256,6 +1257,42 @@ impl WatchFolders {
         Ok(())
     }
 
+    /// A normal rescan keeps the history. Only entries marked as waiting
+    /// for FFmpeg become eligible again now that it is available.
+    pub fn ffmpeg_installed(&self) {
+        let Some(tx) = self.raw_tx.get() else { return };
+        if !self.enabled.load(Ordering::Relaxed) || self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let waiting: HashSet<String> = self
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rules
+            .iter()
+            .filter(|(_, entries)| entries.values().any(|e| e.needs_ffmpeg))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        for rule in rules
+            .iter()
+            .filter(|r| r.enabled && waiting.contains(&r.id))
+        {
+            if let Some(st) = live
+                .get(&rule.id)
+                .filter(|s| s.watching && !s.missing_paused)
+            {
+                let _ = tx.send(RawWatchMsg::Rescan {
+                    rule_id: rule.id.clone(),
+                    generation: Some(st.generation),
+                    folder: PathBuf::from(&rule.path),
+                    cold_start: false,
+                });
+            }
+        }
+    }
+
     /// Triggers an immediate scan of existing files inside `rule_id`.
     /// Clears `Failed` and `SkippedLarge` stamps so retried files convert, while
     /// preserving `Converted` stamps when `overwrite` is off and the target file
@@ -1424,9 +1461,7 @@ impl WatchFolders {
             return false;
         };
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        let mut any = false;
         for e in entries.into_iter().filter(|e| !e.is_dir) {
-            any = true;
             store.record_existing(
                 rule_id,
                 e.name.to_lowercase(),
@@ -1435,9 +1470,6 @@ impl WatchFolders {
                 e.size,
                 e.mtime,
             );
-        }
-        if !any {
-            return true;
         }
         self.state_file_path()
             .is_some_and(|sf| store.try_save(&sf).is_ok())
@@ -1547,6 +1579,10 @@ impl WatchFolders {
             }
         }
 
+        if !global_on || rules.iter().any(|rule| !rule.enabled) {
+            self.flush_history();
+        }
+
         // Sync badges AFTER releasing `self.live` so icon rendering and shell
         // notifications never block IPC status reads or watcher heartbeats.
         if let Some(ref icons) = icon_dir {
@@ -1608,6 +1644,9 @@ impl WatchFolders {
                 rule_id: rule_id.to_string(),
             });
         }
+        if !watching {
+            self.flush_history();
+        }
         if auto_paused_name.is_some() {
             let _ = self.persist_rules(app);
             crate::tray::refresh(app);
@@ -1650,11 +1689,7 @@ impl WatchFolders {
         // Our own outputs, and below files already in the target format, are
         // recorded as handled: otherwise changing only the target format makes
         // the next start convert them (and recycle them).
-        if is_self_produced(
-            &settled.path,
-            Some((settled.stamp.vol, settled.stamp.index)),
-            settled.stamp.size,
-        ) {
+        if is_self_produced(&settled.path, settled.stamp) {
             self.record_stamp(&rule.id, file_key, settled.stamp, StampKind::Converted);
             return;
         }
@@ -1681,9 +1716,7 @@ impl WatchFolders {
                 Seen::Same => return,
                 Seen::Renamed { from } => {
                     if store.rename(&rule.id, &from, file_key) {
-                        if let Some(sf) = self.state_file_path() {
-                            store.save(&sf);
-                        }
+                        self.history_changed(&mut store);
                     }
                     return;
                 }
@@ -2143,7 +2176,6 @@ impl WatchFolders {
             token: Some(token),
             progress: None,
         };
-        record_self_produced(&final_path, &final_path);
         let conv = match convert(&self.registry, &req, &ctx) {
             Err(AppError::Io(_)) if !clobber && final_path.exists() => {
                 let (next_path, next_claim) =
@@ -2151,7 +2183,6 @@ impl WatchFolders {
                 final_path = next_path;
                 _out_claim = next_claim;
                 req.output_path = final_path.to_string_lossy().into_owned();
-                record_self_produced(&final_path, &final_path);
                 convert(&self.registry, &req, &ctx)?
             }
             other => other?,
@@ -2177,18 +2208,65 @@ impl WatchFolders {
         Ok(Some((final_path, recycled)))
     }
 
-    fn record_stamp(&self, rule_id: &str, file_key: String, stamp: SourceStamp, kind: StampKind) {
+    // One timer across all rules. A busy folder cannot push the deadline
+    // back or start a second batch before the first is saved.
+    fn history_changed(self: &Arc<Self>, store: &mut WatchStateStore) {
+        if store.unreadable {
+            return;
+        }
+        store.pending_results += 1;
+        if store.pending_results >= HISTORY_BATCH
+            || self.quitting.load(Ordering::SeqCst)
+            || !self.enabled.load(Ordering::Relaxed)
+        {
+            self.save_pending(store);
+        }
+        if store.pending_results == 0 || store.flush_scheduled {
+            return;
+        }
+        store.flush_scheduled = true;
+        let weak = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(HISTORY_DELAY).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(wf) = weak.upgrade() {
+                    let mut store = wf.store.lock().unwrap_or_else(|e| e.into_inner());
+                    store.flush_scheduled = false;
+                    wf.save_pending(&mut store);
+                }
+            })
+            .await;
+        });
+    }
+
+    fn save_pending(&self, store: &mut WatchStateStore) {
+        if store.pending_results != 0 {
+            if let Some(sf) = self.state_file_path() {
+                store.save(&sf);
+            }
+        }
+    }
+
+    fn flush_history(&self) {
+        self.save_pending(&mut self.store.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    fn record_stamp(
+        self: &Arc<Self>,
+        rule_id: &str,
+        file_key: String,
+        stamp: SourceStamp,
+        kind: StampKind,
+    ) {
         let folder = self.rule_folder(rule_id);
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         store.record(rule_id, file_key, stamp, kind);
         Self::prune_if_big(&mut store, rule_id, folder.as_deref());
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
-        }
+        self.history_changed(&mut store);
     }
 
     /// Records files as converted (a kept input and its output) in one save.
-    fn record_converted(&self, rule_id: &str, files: Vec<(String, SourceStamp)>) {
+    fn record_converted(self: &Arc<Self>, rule_id: &str, files: Vec<(String, SourceStamp)>) {
         if files.is_empty() {
             return;
         }
@@ -2198,12 +2276,10 @@ impl WatchFolders {
             store.record(rule_id, file_key, stamp, StampKind::Converted);
         }
         Self::prune_if_big(&mut store, rule_id, folder.as_deref());
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
-        }
+        self.history_changed(&mut store);
     }
 
-    fn record_needs_ffmpeg(&self, rule_id: &str, file_key: String, stamp: SourceStamp) {
+    fn record_needs_ffmpeg(self: &Arc<Self>, rule_id: &str, file_key: String, stamp: SourceStamp) {
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         store.insert(
             rule_id,
@@ -2215,9 +2291,7 @@ impl WatchFolders {
                 needs_ffmpeg: true,
             },
         );
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
-        }
+        self.history_changed(&mut store);
     }
 
     fn rule_folder(&self, rule_id: &str) -> Option<PathBuf> {
@@ -2377,6 +2451,7 @@ impl WatchFolders {
             }
             std::thread::sleep(Duration::from_millis(40));
         }
+        self.flush_history();
     }
 
     pub fn resume(self: &Arc<Self>, app: Option<&AppHandle>) {
@@ -2957,8 +3032,10 @@ mod tests {
         let png = folder.join("old.png");
         write_tiny_png(&png, [10, 20, 30, 255]);
 
-        wf.baseline_existing_files("r-base", &folder);
+        assert!(wf.baseline_existing_files("r-base", &folder));
         let live_stamp = safe_source_stamp(&png).unwrap();
+        assert!(WatchStateStore::load(&wf.state_file_path().unwrap())
+            .matches("r-base", "old.png", live_stamp));
         assert!(
             wf.store
                 .lock()
@@ -3281,10 +3358,13 @@ mod tests {
                 "{old:?} must not convert"
             );
         }
+        wf.shut_down(Duration::ZERO);
+        let saved = WatchStateStore::load(&wf.state_file_path().unwrap());
         assert!(
-            wf.store.lock().unwrap().rules["r-old"].contains_key("renamed.png"),
-            "the record follows the rename"
+            saved.rules["r-old"].contains_key("renamed.png"),
+            "the record follows the rename on disk"
         );
+        assert!(saved.rules["r-old"].contains_key("fresh.webp"));
     }
 
     /// Updating to a version that reads HEIC never converts the HEIC photos
@@ -3689,6 +3769,78 @@ mod tests {
         wf.remove_rule_with(&added.id, || Ok(())).unwrap();
         assert!(wf.upsert_rule_with(late, false, || Ok(())).is_err());
         assert!(wf.rules.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ffmpeg_install_rescans_only_active_waiting_rules_without_clearing_history() {
+        let (wf, _data) = quiet_harness();
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        wf.raw_tx.set(tx).unwrap();
+        let stamp = SourceStamp {
+            vol: 1,
+            index: 2,
+            size: 3,
+            mtime: 4,
+            sample_hash: 5,
+        };
+        for id in ["active", "paused", "offline", "other"] {
+            recycling_rule(&wf, id, &dir.path().join(id));
+            let mut live = LiveRule::new(&wf.root_token());
+            live.watching = id != "offline";
+            live.generation = 7;
+            wf.live.lock().unwrap().insert(id.into(), live);
+            if id != "other" {
+                wf.record_needs_ffmpeg(id, "clip.mov".into(), stamp);
+            }
+            wf.record_stamp(id, "bad.png".into(), stamp, StampKind::Failed);
+        }
+        wf.rules.lock().unwrap()[1].enabled = false;
+        wf.ffmpeg_installed();
+        assert!(matches!(rx.try_recv(), Ok(RawWatchMsg::Rescan {
+            rule_id, generation: Some(7), folder, cold_start: false
+        }) if rule_id == "active" && folder == dir.path().join("active")));
+        wf.enabled.store(false, Ordering::Relaxed);
+        wf.ffmpeg_installed();
+        assert!(rx.try_recv().is_err());
+        let store = wf.store.lock().unwrap();
+        assert!(store.waits_for_ffmpeg("active", "clip.mov"));
+        assert!(store.matches("active", "bad.png", stamp));
+    }
+
+    #[test]
+    fn history_saves_bounded_bursts_and_flushes_on_pause_and_quit() {
+        let (wf, _data) = quiet_harness();
+        let dir = tempfile::tempdir().unwrap();
+        recycling_rule(&wf, "r", dir.path());
+        let stamp = SourceStamp {
+            vol: 1,
+            index: 2,
+            size: 3,
+            mtime: 4,
+            sample_hash: 5,
+        };
+        let path = wf.state_file_path().unwrap();
+        for i in 0..HISTORY_BATCH - 1 {
+            wf.record_stamp("r", format!("{i}.png"), stamp, StampKind::Failed);
+        }
+        assert!(!path.exists());
+        wf.record_converted("r", vec![("a.png".into(), stamp), ("a.webp".into(), stamp)]);
+        let saved = WatchStateStore::load(&path);
+        assert_eq!(saved.len("r"), HISTORY_BATCH + 1);
+        assert!(saved.matches("r", "a.png", stamp) && saved.matches("r", "a.webp", stamp));
+        wf.record_stamp("r", "quiet".into(), stamp, StampKind::Failed);
+        wait_until("quiet history flush", || {
+            WatchStateStore::load(&path).matches("r", "quiet", stamp)
+        });
+        wf.record_needs_ffmpeg("r", "clip.mov".into(), stamp);
+        wf.enabled.store(false, Ordering::Relaxed);
+        wf.reconcile_watchers_and_badges(None);
+        assert!(WatchStateStore::load(&path).waits_for_ffmpeg("r", "clip.mov"));
+        wf.enabled.store(true, Ordering::Relaxed);
+        wf.record_stamp("r", "last".into(), stamp, StampKind::Failed);
+        wf.shut_down(Duration::ZERO);
+        assert!(WatchStateStore::load(&path).matches("r", "last", stamp));
     }
 
     /// The output of a conversion is recorded with its result, so it is

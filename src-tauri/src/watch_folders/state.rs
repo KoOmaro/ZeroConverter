@@ -30,6 +30,18 @@ pub struct SourceStamp {
     pub sample_hash: u64,
 }
 
+impl SourceStamp {
+    fn id(&self) -> Option<(u32, u64)> {
+        (self.vol != 0 && self.index != 0).then_some((self.vol, self.index))
+    }
+
+    pub(super) fn same_metadata(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.mtime == other.mtime
+            && self.id().zip(other.id()).is_none_or(|(a, b)| a == b)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StampKind {
@@ -44,7 +56,7 @@ pub struct StampEntry {
     pub kind: StampKind,
     /// Recorded from directory metadata only (a file that was already in the
     /// folder when it was added: never opened, so a cloud placeholder is not
-    /// downloaded). `sample_hash` is unknown; size and mtime decide.
+    /// downloaded). `sample_hash` is unknown; compare metadata and any available identity.
     #[serde(default, skip_serializing_if = "is_false")]
     pub meta_only: bool,
     /// Skipped because FFmpeg is missing; tried again once it is installed.
@@ -60,7 +72,7 @@ impl StampEntry {
     /// Is `stamp` the file this entry was recorded for, unchanged?
     fn same_file(&self, stamp: &SourceStamp) -> bool {
         if self.meta_only {
-            self.stamp.size == stamp.size && self.stamp.mtime == stamp.mtime
+            self.stamp.same_metadata(stamp)
         } else {
             self.stamp == *stamp
         }
@@ -125,6 +137,12 @@ pub struct WatchStateStore {
     /// saved over (that would turn its records into an empty history).
     #[serde(skip)]
     pub unreadable: bool,
+    /// Settled results since the last successful save. A kept source and
+    /// its output count as one result.
+    #[serde(skip)]
+    pub(super) pending_results: usize,
+    #[serde(skip)]
+    pub(super) flush_scheduled: bool,
 }
 
 /// Reads of a history file that is there but locked (an antivirus scan, a
@@ -162,11 +180,11 @@ impl WatchStateStore {
         }
     }
 
-    pub fn save(&self, state_file: &Path) {
+    pub fn save(&mut self, state_file: &Path) {
         let _ = self.try_save(state_file);
     }
 
-    pub fn try_save(&self, state_file: &Path) -> Result<(), String> {
+    pub fn try_save(&mut self, state_file: &Path) -> Result<(), String> {
         if self.unreadable {
             return Err(
                 "The auto-convert history could not be read, so it is not saved over.".into(),
@@ -175,8 +193,10 @@ impl WatchStateStore {
         if let Some(parent) = state_file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        zero_fs::save_json_atomic(state_file, self, zero_fs::SyncPolicy::Disposable)
-            .map_err(|e| e.to_string())
+        zero_fs::save_json_atomic(state_file, self, zero_fs::SyncPolicy::Authoritative)
+            .map_err(|e| e.to_string())?;
+        self.pending_results = 0;
+        Ok(())
     }
 
     pub fn matches(&self, rule_id: &str, file_key: &str, stamp: SourceStamp) -> bool {
@@ -226,24 +246,19 @@ impl WatchStateStore {
     }
 
     /// Handled already, judged from directory metadata alone (no open): a
-    /// record for this name with the same size and time. A file skipped for
+    /// record for this name with matching metadata. A file skipped for
     /// a missing FFmpeg counts only while FFmpeg is still missing.
     pub fn handled_by_meta(
         &self,
         rule_id: &str,
         file_key: &str,
-        size: u64,
-        mtime: u64,
+        stamp: SourceStamp,
         ffmpeg_missing: impl Fn() -> bool,
     ) -> bool {
         self.rules
             .get(rule_id)
             .and_then(|m| m.get(file_key))
-            .is_some_and(|e| {
-                e.stamp.size == size
-                    && e.stamp.mtime == mtime
-                    && (!e.needs_ffmpeg || ffmpeg_missing())
-            })
+            .is_some_and(|e| e.stamp.same_metadata(&stamp) && (!e.needs_ffmpeg || ffmpeg_missing()))
     }
 
     /// Skipped earlier because FFmpeg was missing.
@@ -415,9 +430,8 @@ fn sample_hash(file: &mut std::fs::File, size: u64) -> std::io::Result<u64> {
 
 struct ProducedEntry {
     at: Instant,
-    file_id: Option<(u32, u64)>,
+    stamp: SourceStamp,
     path_key: String,
-    size: Option<u64>,
 }
 
 static SELF_PRODUCED: OnceLock<Mutex<VecDeque<ProducedEntry>>> = OnceLock::new();
@@ -434,15 +448,10 @@ fn norm_path(path: &Path) -> String {
 
 /// Records a file ZeroConverter is about to commit (`staged` moving to `dest`)
 /// or just wrote at `dest`, so watch folders ignore ZeroConverter's own outputs.
-pub fn record_self_produced(source_for_id: &Path, dest: &Path) {
-    let fid = file_index_id(source_for_id).or_else(|| file_index_id(dest));
-    let size = std::fs::metadata(source_for_id)
-        .or_else(|_| std::fs::metadata(dest))
-        .ok()
-        .map(|m| m.len());
-    if fid.is_none() && size.is_none() {
+pub fn record_self_produced(source: &Path, dest: &Path) {
+    let Some(stamp) = safe_source_stamp(source) else {
         return;
-    }
+    };
     let now = Instant::now();
     let mut q = ledger().lock().unwrap_or_else(|e| e.into_inner());
     while q
@@ -456,14 +465,13 @@ pub fn record_self_produced(source_for_id: &Path, dest: &Path) {
     }
     q.push_back(ProducedEntry {
         at: now,
-        file_id: fid,
+        stamp,
         path_key: norm_path(dest),
-        size,
     });
 }
 
 /// True when `path` matches a file ZeroConverter recently produced itself.
-pub fn is_self_produced(path: &Path, fid: Option<(u32, u64)>, size: u64) -> bool {
+pub fn is_self_produced(path: &Path, stamp: SourceStamp) -> bool {
     let now = Instant::now();
     let key = norm_path(path);
     let mut q = ledger().lock().unwrap_or_else(|e| e.into_inner());
@@ -474,12 +482,9 @@ pub fn is_self_produced(path: &Path, fid: Option<(u32, u64)>, size: u64) -> bool
         q.pop_front();
     }
     q.iter().any(|e| {
-        if let (Some((v1, i1)), Some((v2, i2))) = (e.file_id, fid) {
-            if v1 != 0 && v1 == v2 && i1 != 0 && i1 == i2 {
-                return true;
-            }
-        }
-        e.path_key == key && e.size.is_some_and(|s| s == size)
+        e.stamp.same_metadata(&stamp)
+            && e.stamp.sample_hash == stamp.sample_hash
+            && (e.path_key == key || (stamp.id().is_some() && stamp.id() == e.stamp.id()))
     })
 }
 
@@ -597,7 +602,7 @@ mod tests {
         let on_disk = std::fs::read(&state_file).unwrap();
         let locked = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
 
-        let unreadable = WatchStateStore::load_with(locked);
+        let mut unreadable = WatchStateStore::load_with(locked);
         assert!(unreadable.unreadable && unreadable.rules.is_empty());
         assert!(unreadable.try_save(&state_file).is_err());
         unreadable.save(&state_file);
@@ -644,14 +649,56 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_edit_is_not_our_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kept.png");
+        std::fs::write(&path, b"original").unwrap();
+        let original = safe_source_stamp(&path).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        record_self_produced(&path, &path);
+        std::fs::write(&path, b"new data").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let edited = safe_source_stamp(&path).unwrap();
+        assert_eq!(original.mtime, edited.mtime);
+        assert_ne!(original.sample_hash, edited.sample_hash);
+        assert!(!is_self_produced(&path, edited));
+        std::fs::write(&path, b"longer edit").unwrap();
+        assert!(!is_self_produced(&path, safe_source_stamp(&path).unwrap()));
+        assert!(!is_self_produced(
+            &path,
+            SourceStamp {
+                mtime: original.mtime + 1,
+                ..original
+            }
+        ));
+        if original.id().is_some() {
+            assert!(!is_self_produced(
+                &path,
+                SourceStamp {
+                    index: if original.index == 1 { 2 } else { 1 },
+                    ..original
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn self_produced_ledger_recognises_committed_file() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out.webp");
         std::fs::write(&out, b"webpdata").unwrap();
-        let fid = file_index_id(&out);
+        let stamp = safe_source_stamp(&out).unwrap();
         record_self_produced(&out, &out);
-        assert!(is_self_produced(&out, fid, 8));
-        assert!(!is_self_produced(&dir.path().join("other.png"), None, 8));
+        assert!(is_self_produced(&out, stamp));
+        assert!(!is_self_produced(
+            &dir.path().join("other.png"),
+            SourceStamp { index: 0, ..stamp }
+        ));
     }
 
     /// A video skipped for a missing FFmpeg is remembered (so the FFmpeg
@@ -678,8 +725,8 @@ mod tests {
             },
         );
         assert!(store.waits_for_ffmpeg("r", "clip.mov"));
-        assert!(store.handled_by_meta("r", "clip.mov", 10, 20, || true));
-        assert!(!store.handled_by_meta("r", "clip.mov", 10, 20, || false));
+        assert!(store.handled_by_meta("r", "clip.mov", stamp, || true));
+        assert!(!store.handled_by_meta("r", "clip.mov", stamp, || false));
         // Clearing failures ("Convert existing files now") clears it too.
         assert!(store.clear_non_converted("r"));
         assert!(!store.waits_for_ffmpeg("r", "clip.mov"));

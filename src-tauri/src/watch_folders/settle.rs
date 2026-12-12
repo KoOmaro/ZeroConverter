@@ -180,6 +180,16 @@ pub struct DirEntryMeta {
 }
 
 impl DirEntryMeta {
+    pub(super) fn metadata_stamp(&self) -> SourceStamp {
+        SourceStamp {
+            vol: self.vol,
+            index: self.index,
+            size: self.size,
+            mtime: self.mtime,
+            sample_hash: 0,
+        }
+    }
+
     /// Hidden, system, or a cloud file not on this PC: never probed.
     pub fn skipped_by_probe(&self) -> bool {
         self.attrs & platform::NEVER_PROBED_ATTRS != 0
@@ -776,21 +786,27 @@ fn poll_interval(entries: usize) -> Duration {
 /// Entries of a polled folder that are new or changed since `before`.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn poll_changes<'a>(
-    before: &HashMap<String, (u64, u64, u32)>,
+    before: &HashMap<String, (SourceStamp, u32)>,
     now: &'a [DirEntryMeta],
 ) -> Vec<&'a DirEntryMeta> {
     now.iter()
         .filter(|e| !e.is_dir)
-        .filter(|e| before.get(&e.name.to_lowercase()) != Some(&(e.size, e.mtime, e.attrs)))
+        .filter(|e| {
+            before
+                .get(&e.name.to_lowercase())
+                .is_none_or(|(stamp, attrs)| {
+                    *attrs != e.attrs || !stamp.same_metadata(&e.metadata_stamp())
+                })
+        })
         .collect()
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn poll_snapshot(entries: &[DirEntryMeta]) -> HashMap<String, (u64, u64, u32)> {
+fn poll_snapshot(entries: &[DirEntryMeta]) -> HashMap<String, (SourceStamp, u32)> {
     entries
         .iter()
         .filter(|e| !e.is_dir)
-        .map(|e| (e.name.to_lowercase(), (e.size, e.mtime, e.attrs)))
+        .map(|e| (e.name.to_lowercase(), (e.metadata_stamp(), e.attrs)))
         .collect()
 }
 
@@ -1632,6 +1648,48 @@ mod tests {
         std::fs::rename(&renamed, dir.path().join("Parent3")).expect("still not locked");
         cancel.cancel();
         let _ = tx.send(RawWatchMsg::Stop);
+    }
+
+    #[test]
+    fn a_replacement_with_the_same_size_and_time_is_new() {
+        use crate::watch_folders::state::WatchStateStore;
+        let old = DirEntryMeta {
+            name: "photo.png".into(),
+            vol: 1,
+            index: 2,
+            size: 10,
+            mtime: 20,
+            attrs: 0,
+            is_dir: false,
+        };
+        let before = poll_snapshot(std::slice::from_ref(&old));
+        let mut store = WatchStateStore::default();
+        store.record_existing(
+            "r",
+            old.name.clone(),
+            old.vol,
+            old.index,
+            old.size,
+            old.mtime,
+        );
+        for (vol, index, changed) in [(1, 3, true), (2, 2, true), (1, 0, false), (1, 2, false)] {
+            let new = DirEntryMeta {
+                vol,
+                index,
+                ..old.clone()
+            };
+            let stamp = SourceStamp {
+                vol,
+                index,
+                size: new.size,
+                mtime: new.mtime,
+                sample_hash: 42,
+            };
+            let polled = !poll_changes(&before, std::slice::from_ref(&new)).is_empty();
+            let rescan = !store.handled_by_meta("r", &new.name, new.metadata_stamp(), || true);
+            let settled = !store.matches("r", &new.name, stamp);
+            assert_eq!([polled, rescan, settled], [changed; 3]);
+        }
     }
 
     #[test]

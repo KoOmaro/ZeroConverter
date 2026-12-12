@@ -23,7 +23,7 @@ use crate::i18n::{join_sentences, tr, tr_n};
 use crate::receipt::Tone;
 use apply::{Job, QuickOptions};
 use rule::Decision;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -51,6 +51,16 @@ pub(crate) const EXPLORER_RENAME_WAIT: std::time::Duration = std::time::Duration
 /// rename in ten on the Desktop still got the error box.
 pub(crate) const EXPLORER_SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// Includes the one request currently displayed.
+const MAX_QUICK_REQUESTS: usize = 32;
+
+struct QuickRequest {
+    id: String,
+    // Taken on Confirm or Cancel. Keep the front slot until Destroyed so
+    // a second window cannot open while the first is closing.
+    parked: Option<(Job, Claim)>,
+}
+
 pub struct RenameConvert {
     registry: Arc<ConverterRegistry>,
     pub enabled: AtomicBool,
@@ -67,7 +77,7 @@ pub struct RenameConvert {
     /// Lock order: `in_flight` and `waiting` are never held together. A
     /// [`Claim`] locks `in_flight` when dropped, so a claim taken out of
     /// `waiting` is dropped only after that guard is gone.
-    waiting: Mutex<HashMap<String, (Job, Claim)>>,
+    waiting: Mutex<VecDeque<QuickRequest>>,
     watcher: OnceLock<watch::Watcher>,
     /// How many files convert at once, single renames, menu copies, folder
     /// conversions and auto-convert folders together.
@@ -249,7 +259,7 @@ impl RenameConvert {
             keep_original: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
-            waiting: Mutex::new(HashMap::new()),
+            waiting: Mutex::new(VecDeque::new()),
             watcher: OnceLock::new(),
             slots: Arc::new(Slots::new(workers)),
             queue: queue::WorkQueue::new(workers, MAX_QUEUED, WORKER_IDLE),
@@ -430,50 +440,61 @@ impl RenameConvert {
         })
     }
 
-    /// Parks a job for the `+` window. Refused once the app is quitting
-    /// (checked under the `waiting` lock, which `shut_down` drains after
-    /// setting `quitting`): the job and its claim come back to the caller,
-    /// after the guard is gone.
-    #[allow(clippy::result_large_err)] // The job comes back only on the Quit path.
-    fn park(&self, job: Job, claim: Claim) -> Result<String, (Job, Claim)> {
+    /// Only the first request opens a window. On overflow or Quit the
+    /// caller gets the job and its claim back outside the waiting lock.
+    #[allow(clippy::result_large_err)]
+    fn park(&self, job: Job, claim: Claim) -> Result<(String, bool), (Job, Claim)> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if self.quitting.load(Ordering::SeqCst) || waiting.len() >= MAX_QUICK_REQUESTS {
+            return Err((job, claim));
+        }
+        let first = waiting.is_empty();
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let refused = {
-            let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-            if self.quitting.load(Ordering::SeqCst) {
-                Some((job, claim))
-            } else {
-                waiting.insert(id.clone(), (job, claim));
-                None
-            }
-        };
-        match refused {
-            Some(back) => Err(back),
-            None => Ok(id),
+        waiting.push_back(QuickRequest {
+            id: id.clone(),
+            parked: Some((job, claim)),
+        });
+        Ok((id, first))
+    }
+
+    fn unpark(&self, id: &str) -> Option<(Job, Claim)> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        waiting
+            .front_mut()
+            .filter(|request| request.id == id)?
+            .parked
+            .take()
+    }
+
+    fn advance_quick(&self, id: &str) -> Option<String> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let front = waiting.front()?;
+        if front.id != id || front.parked.is_some() || self.quitting.load(Ordering::SeqCst) {
+            return None;
+        }
+        waiting.pop_front();
+        waiting.front().map(|request| request.id.clone())
+    }
+
+    pub fn quick_closed(self: &Arc<Self>, app: &AppHandle, id: &str) {
+        self.quick_cancel(id);
+        if let Some(next) = self.advance_quick(id) {
+            self.open_quick_window(app, &next);
         }
     }
 
-    /// Takes a parked job out of the waiting list. The guard is gone when
-    /// this returns, before the caller can drop the claim. (Callers must not
-    /// write `if let Some(..) = self.waiting.lock()...`: in this edition the
-    /// guard would live through the whole block.)
-    fn unpark(&self, id: &str) -> Option<(Job, Claim)> {
-        self.waiting
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id)
-    }
-
-    /// Parks the job and opens the `+` window for it. When the app is
-    /// closing the file gets its name back instead.
     fn ask(self: &Arc<Self>, app: &AppHandle, job: Job, claim: Claim) {
         match self.park(job, claim) {
-            Ok(id) => self.open_quick_window(app, &id),
-            Err((job, claim)) => {
+            Ok((id, true)) => self.open_quick_window(app, &id),
+            Ok((_, false)) => {}
+            Err((job, claim)) if !self.quitting.load(Ordering::SeqCst) => {
+                self.refuse_queued(app, job, claim);
+            }
+            Err((job, _claim)) => {
                 // No wait for Explorer's notice: the app is closing.
                 if !job.from_menu && apply::restore_verified(&job) {
                     shell_notice::file_restored(&job.current, &job.original);
                 }
-                drop(claim);
             }
         }
     }
@@ -838,7 +859,7 @@ impl RenameConvert {
             claim,
         };
         if let Err(refused) = self.queue.push(queued, &run, &queue::spawn_thread) {
-            self.refuse_queued(&app, refused);
+            self.refuse_queued(&app, refused.job, refused.claim);
         }
     }
 
@@ -968,8 +989,7 @@ impl RenameConvert {
 
     /// The queue was full (thousands of renames at once): the file gets its
     /// name back now, and one card per burst says how many did.
-    fn refuse_queued(self: &Arc<Self>, app: &AppHandle, queued: Queued) {
-        let Queued { job, claim, .. } = queued;
+    fn refuse_queued(self: &Arc<Self>, app: &AppHandle, job: Job, claim: Claim) {
         give_name_back(&job, true);
         drop(claim);
         self.refused.fetch_add(1, Ordering::SeqCst);
@@ -1068,8 +1088,8 @@ impl RenameConvert {
             .waiting
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .drain()
-            .map(|(_, parked)| parked)
+            .drain(..)
+            .filter_map(|request| request.parked)
             .collect();
         for (job, claim) in parked {
             give_name_back(&job, false);
@@ -1101,7 +1121,11 @@ impl RenameConvert {
 
     pub fn quick_info(&self, id: &str) -> Option<QuickJobInfo> {
         let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-        let (job, _) = waiting.get(id)?;
+        let (job, _) = waiting
+            .front()
+            .filter(|request| request.id == id)?
+            .parked
+            .as_ref()?;
         let family = self.registry.resolve_family(&job.source);
         let options = self
             .registry
@@ -1146,17 +1170,18 @@ impl RenameConvert {
     /// thread: the wait for Explorer's notice can take a second or more.
     fn quick_window_failed(self: &Arc<Self>, app: &AppHandle, id: &str) {
         debug(&format!("options window for {id} could not be opened"));
-        let (this, app, owned) = (Arc::clone(self), app.clone(), id.to_string());
+        let (this, handle, owned) = (Arc::clone(self), app.clone(), id.to_string());
         let spawned = std::thread::Builder::new()
             .name("zc-quick-failed".into())
             .spawn(move || {
                 if let Some((title, body)) = this.window_failed_card(&owned) {
-                    notify(&app, Tone::Failure, &title, &body);
+                    notify(&handle, Tone::Failure, &title, &body);
                 }
+                this.quick_closed(&handle, &owned);
             });
         if spawned.is_err() {
             // No thread to spare: give the name back here rather than never.
-            self.cancel_parked(id);
+            self.quick_closed(app, id);
         }
     }
 
@@ -1870,6 +1895,16 @@ impl RenameConvert {
         let (this, owned) = (Arc::clone(self), id.to_string());
         let builder_app = app.clone();
         let queued = app.run_on_main_thread(move || {
+            if this.quitting.load(Ordering::SeqCst)
+                || !this
+                    .waiting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .front()
+                    .is_some_and(|request| request.id == owned && request.parked.is_some())
+            {
+                return;
+            }
             if let Err(e) = build_quick_window(&builder_app, label, url) {
                 debug(&format!("options window: {e}"));
                 this.quick_window_failed(&builder_app, &owned);
@@ -2510,7 +2545,7 @@ mod tests {
             admitted,
         );
         let claim = rc.claim(&cur).unwrap();
-        let id = rc.park(job, claim).ok().unwrap();
+        let (id, _) = rc.park(job, claim).ok().unwrap();
 
         rc.quick_cancel(&id);
         assert_eq!(std::fs::read(&cur).unwrap(), b"foreign replacement");
@@ -2615,6 +2650,40 @@ mod tests {
     }
 
     #[test]
+    fn bulk_options_are_bounded_and_only_the_front_can_answer() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ids = Vec::new();
+        for i in 0..=MAX_QUICK_REQUESTS {
+            let folder = dir.path().join(i.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            let job = plus_job(&rc, &folder);
+            let claim = rc.claim(&job.current).unwrap();
+            match rc.park(job, claim) {
+                Ok((id, open)) => {
+                    assert_eq!(open, i == 0);
+                    ids.push(id);
+                }
+                Err((job, _claim)) => {
+                    assert!(give_name_back(&job, false));
+                    assert!(job.original.exists());
+                }
+            }
+        }
+        assert_eq!(ids.len(), MAX_QUICK_REQUESTS);
+        assert!(rc.quick_info(&ids[0]).is_some());
+        assert!(rc.quick_info(&ids[1]).is_none());
+        rc.quick_cancel(&ids[1]);
+        rc.quick_cancel(&ids[0]);
+        assert!(rc.quick_info(&ids[1]).is_none());
+        assert_eq!(rc.advance_quick(&ids[0]).as_ref(), Some(&ids[1]));
+        assert!(rc.advance_quick(&ids[0]).is_none());
+        assert!(rc.quick_info(&ids[1]).is_some());
+        rc.shut_down(std::time::Duration::ZERO);
+        assert!(rc.in_flight.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn shut_down_gives_parked_files_their_names_back() {
         let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
         let dir = tempfile::tempdir().unwrap();
@@ -2638,12 +2707,13 @@ mod tests {
         let job = plus_job(&rc, dir.path());
         let (cur, old) = (job.current.clone(), job.original.clone());
         let claim = rc.claim(&cur).unwrap();
-        let id = rc.park(job, claim).ok().unwrap();
+        let (id, _) = rc.park(job, claim).ok().unwrap();
 
         let (title, body) = rc.window_failed_card(&id).expect("a card");
         assert_eq!(title, "Conversion failed");
         assert!(body.contains("photo.png"), "{body}");
         assert!(body.contains("The name was changed back."), "{body}");
+        assert!(rc.advance_quick(&id).is_none());
         assert!(old.exists() && !cur.exists());
         assert!(rc.waiting.lock().unwrap().is_empty());
         assert!(rc.in_flight.lock().unwrap().is_empty());
@@ -2749,7 +2819,7 @@ mod tests {
         let mut job = plus_job(&rc, dir.path());
         job.max_size = Some(128);
         let claim = rc.claim(&job.current).unwrap();
-        let id = rc.park(job, claim).ok().unwrap();
+        let (id, _) = rc.park(job, claim).ok().unwrap();
         let info = rc.quick_info(&id).unwrap();
         assert_eq!(info.max_size, Some(128));
         assert_eq!(serde_json::to_value(&info).unwrap()["max_size"], 128);

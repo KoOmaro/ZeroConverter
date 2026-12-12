@@ -437,7 +437,7 @@
       "bangFoldersOnly": "! 기호는 폴더를 자동 변환 폴더로 설정합니다.",
       "folderCollisionBody": "{{name}} 폴더가 이미 있어 이 폴더 이름이 {{current}} 상태로 유지되었습니다.",
       "folderStillNamed": "폴더 이름이 여전히 {{name}}입니다.",
-      "folderNoFfmpeg": "FFmpeg 대기 중: {{count}}. 열린 창에서 다운로드한 뒤 '기존 파일 지금 변환'을 클릭하세요.",
+      "folderNoFfmpeg": "FFmpeg 대기 중: {{count}}개. 설정에서 FFmpeg를 설치하면 ZeroConverter가 자동으로 다시 시도합니다.",
       "folderLarge": "100 MB를 초과하여 건너뜀: {{count}}. 포함하려면 설정에서 '100 MB 초과 파일 변환'을 켜세요.",
       "folderStopped": "자동 변환이 일시 중지되었거나 종료 중이어서 중단됨: {{count}}.",
       "icoTooLarge": "{{name}} 크기가 {{width}}×{{height}} px입니다(ICO는 최대 {{max}}×{{max}} px까지 지원하므로 설정에서 256×256 맞춤을 선택하세요).",

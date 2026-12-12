@@ -64,6 +64,7 @@ pub async fn ffmpeg_status() -> Result<FfmpegStatusDto, AppError> {
 /// `ffmpeg_install_cancel` stops it; the error then reads "CANCELLED".
 #[tauri::command]
 pub async fn ffmpeg_install(
+    app: tauri::AppHandle,
     on_event: Channel<serde_json::Value>,
 ) -> Result<FfmpegStatusDto, AppError> {
     let cancel = CancellationToken::new();
@@ -90,7 +91,11 @@ pub async fn ffmpeg_install(
             }));
         };
         install::install(&report, &cancel)?;
-        Ok(status())
+        let installed = status();
+        if installed.available {
+            crate::watch_folders::state(&app).ffmpeg_installed();
+        }
+        Ok(installed)
     })
     .await
     .map_err(|e| AppError::Internal(e.to_string()));
