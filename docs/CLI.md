@@ -101,7 +101,7 @@ An output is written to a temporary file next to it and renamed into place only 
 
 While an item runs, the CLI may create, in the output folder:
 
-- `<output name>.tmp.<unique>`: the output being written.
+- `zero.tmp.<unique>`: the output being written.
 - `zero_tmp_<unique>/`: a scratch folder for multi-step conversions.
 
 Both are removed when the item ends, whether it succeeded or not. If the process is killed outright (not cancelled), they can be left behind and are safe to delete.

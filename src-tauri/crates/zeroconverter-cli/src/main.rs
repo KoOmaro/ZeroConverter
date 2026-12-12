@@ -315,7 +315,7 @@ fn capabilities(registry: &ConverterRegistry) -> Value {
             "network": "none",
             "writes": {
                 "outputs": "output_dir, or the input's folder when output_dir is not set",
-                "temp_files": ["<output name>.tmp.<unique> next to the output", "zero_tmp_<unique>/ folders in the output folder"],
+                "temp_files": ["zero.tmp.<unique> next to the output", "zero_tmp_<unique>/ folders in the output folder"],
                 "temp_cleanup": "removed when the item ends; a finished output is renamed into place",
             },
             "child_processes": [
