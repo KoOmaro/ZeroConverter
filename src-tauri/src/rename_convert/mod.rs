@@ -273,7 +273,7 @@ impl RenameConvert {
                     // While quitting, a rename is left as it is, as if the
                     // app were already closed.
                     if !this.quitting.load(Ordering::SeqCst) {
-                        if this.enabled.load(Ordering::Relaxed) {
+                        if may_convert(this.enabled.load(Ordering::Relaxed), &event) {
                             this.handle(&app, event);
                         } else if crate::watch_folders::is_watched_path(&event.old)
                             && is_directory_rename_target(&event.new)
@@ -343,21 +343,13 @@ impl RenameConvert {
         match decision {
             Decision::Ignore => {}
             Decision::Restore => {
-                let _ = restore(&event.new, &event.old, event.at, admitted_id, false);
+                let _ = restore(&event.new, &event.old, event.at, admitted_id);
             }
             Decision::Unsupported { .. }
             | Decision::Unreadable
             | Decision::Mismatch { .. }
             | Decision::FolderOnlyWatch => {
-                let allow_unreadable =
-                    matches!(decision, Decision::Unreadable | Decision::FolderOnlyWatch);
-                let restored = restore(
-                    &event.new,
-                    &event.old,
-                    event.at,
-                    admitted_id,
-                    allow_unreadable,
-                );
+                let restored = restore(&event.new, &event.old, event.at, admitted_id);
                 if let Some((title, body)) =
                     decision_notice(&decision, &event.old, &event.new, restored)
                 {
@@ -374,7 +366,7 @@ impl RenameConvert {
                     && (self.registry.resolve_family(&source) != AssetFamily::Image
                         || self.registry.needs_ffmpeg(&AssetFamily::Image, &target))
                 {
-                    let restored = restore(&event.new, &event.old, event.at, admitted_id, false);
+                    let restored = restore(&event.new, &event.old, event.at, admitted_id);
                     let body = if restored {
                         tr("rename.sizePicturesBody", &[])
                     } else {
@@ -389,7 +381,9 @@ impl RenameConvert {
                     return;
                 }
                 let Some(admitted_id) = admitted_id else {
-                    let restored = restore(&event.new, &event.old, event.at, None, true);
+                    // Unreadable, so there is no telling it is still the
+                    // renamed file: it keeps the new name, and the notice says so.
+                    let restored = restore(&event.new, &event.old, event.at, None);
                     if let Some((title, body)) =
                         decision_notice(&Decision::Unreadable, &event.old, &event.new, restored)
                     {
@@ -545,7 +539,9 @@ impl RenameConvert {
         let upper = plan.target.to_uppercase();
         if let Some((title, body)) = folder_refusal(&plan) {
             // Put back `event.old` (never a refused/reserved `settled_path` like `CON`).
-            let restored_dir = rename_back(&event.new, &event.old);
+            let Some(restored_dir) = rename_back(&event.new, &event.old) else {
+                return;
+            };
             let old_display = base_name(&event.old);
             let body = if restored_dir == event.old {
                 tr(
@@ -564,7 +560,9 @@ impl RenameConvert {
             notify(app, Tone::Warning, &tr(title, &[]), &body);
             return;
         }
-        let folder = rename_back(&event.new, &plan.settled_path);
+        let Some(folder) = rename_back(&event.new, &plan.settled_path) else {
+            return;
+        };
         if plan.modifiers.auto_watch {
             self.handle_auto_watch_folder(app, event, &plan, &folder, &name, &upper);
             return;
@@ -1368,6 +1366,13 @@ impl RenameConvert {
     }
 }
 
+/// Whether a rename may go on to conversion: the switch is on and the event
+/// passed the rename permission. A rename let through only because it moved a
+/// watched folder just updates that folder's watch.
+fn may_convert(enabled: bool, event: &watch::Rename) -> bool {
+    enabled && !event.watch_only
+}
+
 /// A folder rename that is not carried out, as (title, body) catalog keys.
 /// `Album.webp+`: the options window is for single files, so the folder
 /// gets its name back and nothing is converted, instead of converting every
@@ -1487,20 +1492,17 @@ fn give_name_back(job: &Job, announce: bool) -> bool {
 }
 
 /// Puts back the name a file had before the rename when `now` is still the
-/// same file (or still unreadable when `allow_unreadable` is true). Never
-/// overwrites a file that took `before` meanwhile; returns whether `now` was
-/// actually moved back to `before`.
+/// same file. Without a known identity nothing is moved: two failed reads do
+/// not show it is the same file (another program may have put its own file
+/// there). Never overwrites a file that took `before` meanwhile; returns
+/// whether `now` was actually moved back to `before`.
 fn restore(
     now: &Path,
     before: &Path,
     event_at: std::time::Instant,
     id: Option<apply::FileIdentity>,
-    allow_unreadable: bool,
 ) -> bool {
-    let matches_now = || match id {
-        Some(fid) => apply::matches_identity(now, fid),
-        None => allow_unreadable && apply::capture_identity(now).is_none(),
-    };
+    let matches_now = || id.is_some_and(|fid| apply::matches_identity(now, fid));
     if !matches_now() {
         return false;
     }
@@ -1518,8 +1520,12 @@ fn restore(
 }
 
 /// Renames a folder back, retrying while Explorer still holds it. Returns
-/// where the folder is now.
-fn rename_back(now: &Path, before: &Path) -> PathBuf {
+/// where the folder is now, or `None` when the folder at `now` is no longer
+/// the one that was renamed (swapped during the wait) or cannot be checked:
+/// then nothing is moved, and nothing there may be scanned or watched.
+fn rename_back(now: &Path, before: &Path) -> Option<PathBuf> {
+    // Taken before the wait: the folder found afterwards must be this one.
+    let id = crate::watch_folders::state::file_index_id(now)?;
     // Explorer must finish its own rename first, or it shows "The file or
     // folder does not exist". It says so with a shell notice; a rename made
     // elsewhere sends none, and then the full wait passes.
@@ -1533,16 +1539,29 @@ fn rename_back(now: &Path, before: &Path) -> PathBuf {
         // Explorer still looks at the new name once more right after its notice.
         std::thread::sleep(EXPLORER_SETTLE);
     }
+    let result = move_folder_back(now, before, id);
+    debug(&format!(
+        "folder now {result:?} after {:?}",
+        started.elapsed()
+    ));
+    result
+}
+
+/// The moves of `rename_back`, each made only while the folder at `now` is
+/// still the one with `id`; the folder it ends up at is checked again.
+fn move_folder_back(now: &Path, before: &Path, id: (u32, u64)) -> Option<PathBuf> {
+    let same = |p: &Path| crate::watch_folders::state::file_index_id(p) == Some(id);
     for attempt in 0..40 {
+        if !same(now) {
+            debug("folder at the new name is not the renamed one; left alone");
+            return None;
+        }
         match self_renames::rename_no_replace(now, before) {
             Ok(()) => {
-                debug(&format!(
-                    "folder renamed back after {:?} (attempt {attempt})",
-                    started.elapsed()
-                ));
+                debug(&format!("folder renamed back (attempt {attempt})"));
                 // Explorer overlooks a change on disk this soon after its own.
                 shell_notice::folder_renamed(now, before);
-                return before.to_path_buf();
+                return same(before).then(|| before.to_path_buf());
             }
             // Something else has the old name: leave the folder as it is.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => break,
@@ -1554,11 +1573,8 @@ fn rename_back(now: &Path, before: &Path) -> PathBuf {
             }
         }
     }
-    debug(&format!(
-        "folder keeps its new name after {:?}",
-        started.elapsed()
-    ));
-    now.to_path_buf()
+    debug("folder keeps its new name");
+    same(now).then(|| now.to_path_buf())
 }
 
 /// Every file below `root`, skipping hidden and system entries
@@ -1905,6 +1921,64 @@ pub fn state(app: &AppHandle) -> Arc<RenameConvert> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file another program holds open (moves allowed, reads denied) has no
+    /// identity: it must keep the new name rather than take the old one.
+    #[cfg(windows)]
+    #[test]
+    fn an_unreadable_file_is_not_given_the_old_name() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("photo.png");
+        let now = dir.path().join("photo.webp");
+        std::fs::write(&now, b"someone else's file").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(&now)
+            .unwrap();
+        assert!(apply::capture_identity(&now).is_none());
+        let long_ago = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(!restore(&now, &before, long_ago, None));
+        assert!(now.exists() && !before.exists());
+    }
+
+    /// A folder put in place of the renamed one (during Explorer's wait) is
+    /// neither renamed back nor handed on for scanning.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_swapped_during_the_wait_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("Holiday");
+        let now = dir.path().join("Holiday.webp");
+        std::fs::create_dir(&now).unwrap();
+        let id = crate::watch_folders::state::file_index_id(&now).unwrap();
+        // The swap: the renamed folder goes elsewhere, another takes its name.
+        std::fs::rename(&now, dir.path().join("moved")).unwrap();
+        std::fs::create_dir(&now).unwrap();
+        assert_eq!(move_folder_back(&now, &before, id), None);
+        assert!(now.exists() && !before.exists());
+        // The renamed folder itself still goes back.
+        let id = crate::watch_folders::state::file_index_id(&now).unwrap();
+        assert_eq!(move_folder_back(&now, &before, id), Some(before.clone()));
+        assert!(before.exists() && !now.exists());
+    }
+
+    #[test]
+    fn a_watched_folder_move_alone_does_not_convert() {
+        let event = |watch_only| watch::Rename {
+            old: PathBuf::from("D:\\Assets"),
+            new: PathBuf::from("D:\\Assets.jpg"),
+            at: std::time::Instant::now(),
+            watch_only,
+        };
+        assert!(!may_convert(true, &event(true)));
+        assert!(may_convert(true, &event(false)));
+        assert!(!may_convert(false, &event(false)));
+    }
 
     #[test]
     fn a_burst_shows_the_first_card_and_counts_the_rest() {

@@ -36,7 +36,9 @@ struct InstallGuard<'a>(&'a AtomicBool);
 
 impl<'a> InstallGuard<'a> {
     fn acquire(flag: &'a AtomicBool) -> Option<Self> {
-        (!flag.swap(true, Ordering::SeqCst)).then_some(Self(flag))
+        // `then`, not `then_some`: a refused guard built eagerly would be
+        // dropped right away and clear the flag the first caller still holds.
+        (!flag.swap(true, Ordering::SeqCst)).then(|| Self(flag))
     }
 }
 
@@ -205,6 +207,8 @@ mod tests {
         let flag = AtomicBool::new(false);
         let first = InstallGuard::acquire(&flag);
         assert!(first.is_some());
+        assert!(InstallGuard::acquire(&flag).is_none());
+        // A refused request must not release the first holder's lock.
         assert!(InstallGuard::acquire(&flag).is_none());
         drop(first);
         assert!(InstallGuard::acquire(&flag).is_some());

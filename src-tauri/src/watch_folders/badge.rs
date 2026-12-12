@@ -84,12 +84,39 @@ pub fn ensure_format_ico(icon_dir: &Path, format_id: &str) -> Result<PathBuf, St
     Ok(ico_path)
 }
 
-/// True when `desktop.ini` does not exist yet or was created by ZeroConverter.
+/// True when `desktop.ini` does not exist yet or is still exactly as
+/// ZeroConverter wrote it.
 fn can_manage_ini(ini_path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(ini_path) else {
         return !ini_path.exists();
     };
-    decode_ini_text(&bytes).contains(MARKER)
+    is_our_ini(&decode_ini_text(&bytes))
+}
+
+/// The exact layout `apply_desktop_ini` writes: the marker, the optional
+/// read-only note, and our own icon and tooltip, nothing else. A file the
+/// user edited since (another icon, an extra section) is theirs now, and is
+/// neither rewritten nor deleted.
+fn is_our_ini(text: &str) -> bool {
+    let mut lines = text.lines().filter(|l| !l.is_empty());
+    let ours_icon = |l: &str| {
+        l.strip_prefix("IconResource=")
+            .and_then(|v| v.strip_suffix(",0"))
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("zc-watch-") && n.ends_with(".ico"))
+    };
+    if lines.next() != Some(MARKER) {
+        return false;
+    }
+    let mut next = lines.next();
+    if next == Some(WAS_READONLY) {
+        next = lines.next();
+    }
+    next == Some("[.ShellClassInfo]")
+        && lines.next().is_some_and(ours_icon)
+        && lines.next().is_some_and(|l| l.starts_with("InfoTip="))
+        && lines.next().is_none()
 }
 
 fn decode_ini_text(bytes: &[u8]) -> String {
@@ -149,7 +176,16 @@ pub fn apply_desktop_ini(folder: &Path, ico_path: &Path, info_tip: &str) -> Resu
     // desktop.ini cache observes a directory mtime & attribute change on format switch.
     let _ = std::fs::remove_file(&ini_path);
     platform::clear_folder_mark(folder);
-    std::fs::write(&ini_path, encoded).map_err(|e| e.to_string())?;
+    // Only while the name is free: a `desktop.ini` made meanwhile stays.
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&ini_path)
+            .and_then(|mut f| f.write_all(&encoded))
+            .map_err(|e| e.to_string())?;
+    }
     platform::protect_ini_and_mark_folder(&ini_path, folder);
     platform::notify_folder_icon_changed(folder, false);
     Ok(true)
@@ -164,7 +200,7 @@ pub fn remove_desktop_ini(folder: &Path, flush: bool) -> Result<bool, String> {
         return Ok(false);
     };
     let text = decode_ini_text(&bytes);
-    if !text.contains(MARKER) {
+    if !is_our_ini(&text) {
         return Ok(false);
     }
     platform::unprotect_ini(&ini_path);
@@ -791,6 +827,33 @@ mod tests {
         assert!(!apply_desktop_ini(&folder, &ico_png, "ZeroConverter: PNG").unwrap());
         assert!(!remove_desktop_ini(&folder, false).unwrap());
         assert!(ini_path.is_file());
+    }
+
+    /// Our marker is not enough: a `desktop.ini` the user edited after the
+    /// badge (their own icon, an extra section) is neither rewritten nor
+    /// deleted.
+    #[test]
+    fn a_badge_ini_the_user_edited_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let icons = tempfile::tempdir().unwrap();
+        let ico = ensure_format_ico(icons.path(), "webp").unwrap();
+        let ini_path = dir.path().join(DESKTOP_INI);
+        for edited in [
+            format!("{MARKER}\r\n[.ShellClassInfo]\r\nIconResource=C:\\Mine\\star.ico,0\r\nInfoTip=x\r\n"),
+            format!(
+                "{MARKER}\r\n[.ShellClassInfo]\r\nIconResource={},0\r\nInfoTip=x\r\n[ViewState]\r\nMode=4\r\n",
+                ico.display()
+            ),
+        ] {
+            std::fs::write(&ini_path, encode_utf16le_bom(&edited)).unwrap();
+            assert!(!remove_desktop_ini(dir.path(), false).unwrap());
+            assert!(!apply_desktop_ini(dir.path(), &ico, "ZeroConverter: PNG").unwrap());
+            assert_eq!(
+                decode_ini_text(&std::fs::read(&ini_path).unwrap()),
+                edited,
+                "the user's file is unchanged"
+            );
+        }
     }
 
     /// A folder the user had made read-only keeps that flag after the badge
