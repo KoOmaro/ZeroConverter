@@ -169,9 +169,11 @@ pub fn run(run: &Run, ctx: &ExecContext, input: &Path) -> Result<(), RunError> {
     };
     match status {
         Ok(s) if s.success() => {
-            if run.expect_seconds.is_some() {
-                check_complete(run.expect_seconds, output_length(run)).map_err(RunError::Short)?;
-            }
+            check_output(
+                std::fs::metadata(run.output).map(|m| m.len()).ok(),
+                run.expect_seconds,
+                || media::probe(run.ff, run.output),
+            )?;
             ctx.report(run.hi, run.label);
             Ok(())
         }
@@ -191,13 +193,41 @@ pub fn run(run: &Run, ctx: &ExecContext, input: &Path) -> Result<(), RunError> {
     }
 }
 
-/// The finished output's length. FFmpeg's last `out_time` is not it: that
+/// After FFmpeg exits 0, before anything is moved into place: the output
+/// must hold bytes and, when a length is expected, ffprobe must read it back
+/// and find picture or sound in it. Only then may its length stay unknown.
+/// The length is measured from the file, not FFmpeg's last `out_time`: that
 /// is where the last packet starts, not where it ends (a slideshow's last
-/// picture can last seconds). An output ffprobe cannot read is unknown.
-fn output_length(run: &Run) -> Option<f64> {
-    media::probe(run.ff, run.output)
-        .ok()
-        .and_then(|out| plan::output_seconds(&out))
+/// picture can last seconds).
+pub fn check_output(
+    size: Option<u64>,
+    expected: Option<f64>,
+    probe: impl FnOnce() -> Result<media::MediaInfo, crate::app_error::AppError>,
+) -> Result<(), RunError> {
+    if size.is_none_or(|n| n == 0) {
+        return Err(RunError::Failed(
+            "FFmpeg reported success but wrote nothing. Nothing was saved.".into(),
+        ));
+    }
+    if expected.is_none() {
+        return Ok(());
+    }
+    let out = probe().map_err(|e| {
+        RunError::Failed(format!(
+            "The converted file could not be read back ({e}). Nothing was saved."
+        ))
+    })?;
+    if out
+        .of(media::Kind::Video)
+        .chain(out.of(media::Kind::Audio))
+        .next()
+        .is_none()
+    {
+        return Err(RunError::Failed(
+            "The converted file holds no picture or sound. Nothing was saved.".into(),
+        ));
+    }
+    check_complete(expected, plan::output_seconds(&out)).map_err(RunError::Short)
 }
 
 /// How a supervised child ended.
@@ -390,6 +420,31 @@ mod tests {
         assert!(check_complete(None, Some(1.0)).is_ok());
         assert!(check_complete(Some(4.0), None).is_ok());
         assert!(check_complete(Some(f64::NAN), Some(1.0)).is_ok());
+    }
+
+    /// An empty file, or one ffprobe could not read, counted as "length
+    /// unknown" and was moved over the user's existing output.
+    #[test]
+    fn an_empty_or_unreadable_output_is_refused_before_the_move() {
+        use crate::app_error::AppError;
+        let clip = || {
+            media::parse(
+                r#"{"streams":[{"index":0,"codec_type":"video","codec_name":"h264"}],
+                  "format":{"format_name":"matroska,webm"}}"#,
+            )
+        };
+        let unreadable = || Err(AppError::Probe("Invalid data found".into()));
+        let failed = |r: Result<(), RunError>| matches!(r, Err(RunError::Failed(_)));
+        assert!(failed(check_output(Some(0), Some(60.0), clip)));
+        assert!(failed(check_output(None, Some(60.0), clip)));
+        assert!(failed(check_output(Some(0), None, clip)));
+        assert!(failed(check_output(Some(4096), Some(60.0), unreadable)));
+        let silent = || media::parse(r#"{"streams":[],"format":{}}"#);
+        assert!(failed(check_output(Some(4096), Some(60.0), silent)));
+        // Read back and holding video: an unknown length still passes, and
+        // no probe runs when no length is expected (the GIF palette).
+        assert!(check_output(Some(4096), Some(60.0), clip).is_ok());
+        assert!(check_output(Some(4096), None, unreadable).is_ok());
     }
 
     #[test]

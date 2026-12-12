@@ -34,6 +34,17 @@ pub fn validate_audio(request: &ConversionRequest) -> Result<(), AppError> {
         )));
     }
 
+    // Detection is by content: bytes of another family (a picture named
+    // `.mp3`) are refused. Audio of any kind is read by its bytes, and M4A
+    // often carries an MP4 or QuickTime brand.
+    if let Some(content) = crate::sniff::sniff_file(input_path) {
+        if super::formats::find(content).is_none() && !matches!(content, "mp4" | "mov") {
+            return Err(AppError::Validate(format!(
+                "File content ({content}) is not audio, despite its .{input_ext} name"
+            )));
+        }
+    }
+
     Ok(())
 }
 
@@ -47,6 +58,30 @@ mod tests {
     // ═══════════════════════════════════════════
     // Valid Conversion Routes
     // ═══════════════════════════════════════════
+
+    /// Detection is by content: a picture named `.mp3` is not audio, while
+    /// a WAV named `.mp3` is still audio and is read by its bytes.
+    #[test]
+    fn validate_refuses_another_familys_bytes_under_an_audio_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpeg = dir.path().join("photo.mp3");
+        std::fs::write(&jpeg, b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00").unwrap();
+        let req = make_request(AssetFamily::Audio, &jpeg, Path::new("o.wav"), "wav", None);
+        let err = validate_audio(&req).unwrap_err().to_string();
+        assert!(err.contains("not audio"), "{err}");
+
+        let wav = crate::test_utils::create_test_wav(1, 8_000, 10);
+        let renamed = dir.path().join("sound.mp3");
+        std::fs::copy(wav.path(), &renamed).unwrap();
+        let req = make_request(
+            AssetFamily::Audio,
+            &renamed,
+            Path::new("o.flac"),
+            "flac",
+            None,
+        );
+        assert!(validate_audio(&req).is_ok());
+    }
 
     #[test]
     fn validate_accepts_wav_to_mp3() {

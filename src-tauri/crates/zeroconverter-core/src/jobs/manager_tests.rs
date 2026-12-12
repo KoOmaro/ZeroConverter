@@ -566,6 +566,45 @@ fn batch_output_is_protected_from_a_later_job_of_the_same_batch() {
     );
 }
 
+/// `batch0.png -> batch0 (1).png` finished, then `batch0.svg` aimed at
+/// `batch0.png` with Overwrite on: the finished job's input was no longer
+/// protected, so the later job replaced the original.
+#[test]
+fn an_input_of_a_finished_job_stays_protected_for_the_rest_of_its_batch() {
+    let mgr = make_manager();
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("batch0.png");
+    std::fs::write(&png, b"original").unwrap();
+    let batch = Some("batch-1".to_string());
+    let mut req = dummy_request();
+    req.input_path = png.to_string_lossy().into_owned();
+    let first = mgr.create_job_in_batch(req, batch.clone());
+    let later = mgr.create_job_in_batch(dummy_request(), batch);
+    mgr.finalize_job(
+        &first,
+        ConversionResult {
+            success: true,
+            output_path: Some(dir.path().join("batch0 (1).png").to_string_lossy().into()),
+            message: String::new(),
+            input_integrity: None,
+            output_integrity: None,
+        },
+    )
+    .unwrap();
+
+    let alias = dir.path().join("sub").join("..").join("BATCH0.png");
+    std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+    for target in [&png, &alias] {
+        assert_eq!(
+            mgr.try_reserve_output_path(&later, &target.to_string_lossy())
+                .unwrap(),
+            OutputReservationAttempt::Protected,
+            "{}",
+            target.display()
+        );
+    }
+}
+
 /// Two items of one batch aiming at the same name: the later one moves to
 /// the next free name whether the earlier is still running or done, so the
 /// result does not depend on timing. Another batch's live reservation
@@ -742,4 +781,54 @@ async fn real_image_conversion_completes_through_weighted_admission() {
     assert!(result.input_integrity.is_some());
     assert!(result.output_integrity.is_some());
     assert!(std::path::Path::new(result.output_path.as_deref().unwrap()).exists());
+}
+
+// ═══════════════════════════════════════════
+// Recycling the source
+// ═══════════════════════════════════════════
+
+/// The queue recycled whatever file had the input's name when the job ended,
+/// even a newer save, and even when the job never held the input.
+#[test]
+fn a_source_that_changed_or_was_not_held_is_kept() {
+    let recycled = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&recycled);
+    let mgr = JobManager::with_recycler(
+        make_broadcaster(),
+        Arc::new(move |path| {
+            seen.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("photo.jpg");
+    std::fs::write(&input, b"converted save").unwrap();
+    let mut req = dummy_request();
+    req.input_path = input.to_string_lossy().into_owned();
+
+    // Held, then saved again after the encoder finished.
+    let id = mgr.create_job(req.clone());
+    let (path, recycler) = mgr.take_recyclable_input(&id).unwrap();
+    std::fs::write(&input, b"a newer save of the photo").unwrap();
+    assert_eq!(recycler(&path).unwrap_err(), "it changed during conversion");
+
+    // Open for writing elsewhere when the job was created: no guard.
+    #[cfg(windows)]
+    {
+        let _writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&input)
+            .unwrap();
+        let id = mgr.create_job(req.clone());
+        let (path, recycler) = mgr.take_recyclable_input(&id).unwrap();
+        assert!(recycler(&path).is_err());
+    }
+    assert!(recycled.lock().unwrap().is_empty());
+    assert!(input.is_file());
+
+    // Unchanged and held: recycled.
+    let id = mgr.create_job(req);
+    let (path, recycler) = mgr.take_recyclable_input(&id).unwrap();
+    recycler(&path).unwrap();
+    assert_eq!(*recycled.lock().unwrap(), vec![input]);
 }

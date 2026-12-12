@@ -380,8 +380,18 @@ impl Shaper {
             .process_partial(Some(&first), None)
             .map_err(resample_error)?;
         self.emit(&produced, &mut out);
-        // Each empty call pushes one more chunk of latency out.
-        for _ in 0..8 {
+        // Each empty call feeds one chunk of silence and pushes latency out.
+        // Near-equal rates (44,100 to 44,101 Hz) work in blocks of a second
+        // or more, so the number of calls follows from the frames still
+        // owed, the latency and one block, not from a fixed count.
+        let resampler = self.resampler.as_ref().expect("checked above");
+        let owed = expected.saturating_sub(self.frames_out)
+            + self.skip as u64
+            + resampler.output_frames_max() as u64;
+        let zeros =
+            owed as u128 * self.source.sample_rate as u128 / self.target.sample_rate as u128;
+        let calls = zeros / resampler.input_frames_next().max(1) as u128 + 2;
+        for _ in 0..calls {
             if self.frames_out >= expected {
                 break;
             }
@@ -390,6 +400,12 @@ impl Shaper {
                 .process_partial::<Vec<f32>>(None, None)
                 .map_err(resample_error)?;
             self.emit(&produced, &mut out);
+        }
+        if self.frames_out < expected {
+            return Err(AppError::Execute(format!(
+                "Resampling produced {} of {expected} expected frames",
+                self.frames_out
+            )));
         }
         let surplus = self.frames_out.saturating_sub(expected) as usize * self.target.channels;
         out.truncate(out.len().saturating_sub(surplus));
@@ -449,6 +465,25 @@ mod tests {
         assert_eq!(out.len() / 2, 48_000);
         let peak = out[2000..90_000].iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!((peak - 0.5).abs() < 0.02, "peak {peak}");
+    }
+
+    /// 44,100 to 44,101 Hz resamples in one-second blocks: eight drain
+    /// calls of 1,024 frames left half the second, or all of 100 ms, out.
+    #[test]
+    fn near_equal_rates_keep_every_frame() {
+        let source = AudioSpec {
+            sample_rate: 44_100,
+            channels: 1,
+        };
+        let target = AudioSpec {
+            sample_rate: 44_101,
+            channels: 1,
+        };
+        assert_eq!(run(source, target, &sine(44_100, 1, 1.0)).len(), 44_101);
+        let short = run(source, target, &sine(44_100, 1, 0.1));
+        assert_eq!(short.len(), 4_410);
+        let peak = short[500..4_000].iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!((peak - 0.5).abs() < 0.05, "peak {peak}");
     }
 
     #[test]

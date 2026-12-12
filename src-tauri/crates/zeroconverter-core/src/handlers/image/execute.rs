@@ -87,7 +87,15 @@ fn jpeg_to_embed(input_path: &Path, options: &ImageOptions) -> Option<(u32, u32,
         && decoder.color_type() == color
         && super::formats::raster::orientation(&mut decoder)
             == image::metadata::Orientation::NoTransforms;
-    agrees.then_some((w, h, bytes, grayscale))
+    if !agrees {
+        return None;
+    }
+    // A good header is not a good picture: the pixels must decode too (a
+    // JPEG without its quantization tables reads fine up to here). One that
+    // does not goes the decode path, which reports why.
+    let mut pixels = vec![0u8; usize::try_from(decoder.total_bytes()).ok()?];
+    decoder.read_image(&mut pixels).ok()?;
+    Some((w, h, bytes, grayscale))
 }
 
 /// Generate one PDF page from any readable raster input.
@@ -1283,6 +1291,43 @@ mod tests {
         assert!(text.contains("/Subtype /Image"));
         assert!(text.contains("/MediaBox [0 0 8 8]"));
         assert_no_temp_debris(output_dir.path());
+    }
+
+    /// Without its quantization tables a JPEG fails to decode, yet its
+    /// header passed and the broken bytes were copied into the PDF.
+    #[test]
+    fn a_jpeg_that_does_not_decode_is_not_embedded_in_a_pdf() {
+        let img: RgbImage = ImageBuffer::from_fn(8, 8, |x, y| {
+            image::Rgb([(x * 32) as u8, (y * 32) as u8, 128])
+        });
+        let f = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
+        img.save(f.path()).unwrap();
+        // Drop every DQT segment (FF DB, then a two-byte length).
+        let bytes = std::fs::read(f.path()).unwrap();
+        let mut cut = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == 0xFF && bytes.get(i + 1) == Some(&0xDB) {
+                i += 2 + usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+            } else {
+                cut.push(bytes[i]);
+                i += 1;
+            }
+        }
+        assert!(cut.len() < bytes.len(), "the encoder wrote a DQT segment");
+        std::fs::write(f.path(), &cut).unwrap();
+
+        let output_dir = tempfile::tempdir().unwrap();
+        let output = output_dir.path().join("broken.pdf");
+        let req = make_request(
+            f.path().to_str().unwrap(),
+            output.to_str().unwrap(),
+            "pdf",
+            80,
+            false,
+        );
+        assert!(execute_image_conversion(&req).is_err());
+        assert!(!output.exists());
     }
 
     #[test]

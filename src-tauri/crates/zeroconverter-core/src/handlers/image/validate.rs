@@ -49,6 +49,25 @@ pub(super) fn validate_static_gif(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// An animated PNG keeps its later frames in chunks a still decoder skips,
+/// so only the first would survive: refused like an animated GIF. A header
+/// that does not read is left to the decoder, which reports it.
+fn validate_static_png(path: &Path) -> Result<(), AppError> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(());
+    };
+    let Ok(decoder) = image::codecs::png::PngDecoder::new(std::io::BufReader::new(file)) else {
+        return Ok(());
+    };
+    if decoder.is_apng().unwrap_or(false) {
+        return Err(AppError::Validate(
+            "Animated PNG conversion is not supported for still images: only the first frame would be kept. Provide a still PNG."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 const MAX_ICO_DIMENSION: u32 = 256;
 
 pub fn validate_image_conversion(
@@ -80,6 +99,9 @@ pub fn validate_image_conversion(
         } else {
             validate_static_gif(input_path)?;
         }
+    }
+    if _input_format.0 == "png" && !super::is_video_target(output_id) {
+        validate_static_png(input_path)?;
     }
 
     // The same rule `capabilities` advertises (`super::route_allowed`).
@@ -880,6 +902,106 @@ mod tests {
             false,
         );
         let input_format = InputFormat("gif".to_string());
+        assert!(validate_image_conversion(&req, &input_format).is_ok());
+    }
+
+    /// Two frames, red then blue: every still target kept only the red one.
+    #[test]
+    fn validate_rejects_animated_png() {
+        fn png(color: [u8; 3]) -> Vec<u8> {
+            let img = image::RgbImage::from_pixel(2, 2, image::Rgb(color));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        }
+        fn chunks(png: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+            let mut out = Vec::new();
+            let mut i = 8;
+            while i + 8 <= png.len() {
+                let len = u32::from_be_bytes(png[i..i + 4].try_into().unwrap()) as usize;
+                let kind = png[i + 4..i + 8].try_into().unwrap();
+                out.push((kind, png[i + 8..i + 8 + len].to_vec()));
+                i += 12 + len;
+            }
+            out
+        }
+        fn crc(bytes: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in bytes {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 == 1 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            !c
+        }
+        fn put(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend((data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend(kind);
+            out.extend(data);
+            let sum = crc(&out[start..]);
+            out.extend(sum.to_be_bytes());
+        }
+        fn fctl(seq: u32) -> Vec<u8> {
+            let mut d = Vec::new();
+            for v in [seq, 2, 2, 0, 0] {
+                d.extend(v.to_be_bytes());
+            }
+            d.extend([0, 1, 0, 10, 0, 0]); // 1/10 s, no dispose, no blend
+            d
+        }
+        let red = chunks(&png([255, 0, 0]));
+        let blue = chunks(&png([0, 0, 255]));
+        let mut apng = b"\x89PNG\r\n\x1a\n".to_vec();
+        put(&mut apng, b"IHDR", &red[0].1);
+        put(&mut apng, b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]);
+        put(&mut apng, b"fcTL", &fctl(0));
+        for (kind, data) in red.iter().filter(|(k, _)| k == b"IDAT") {
+            put(&mut apng, kind, data);
+        }
+        put(&mut apng, b"fcTL", &fctl(1));
+        for (_, data) in blue.iter().filter(|(k, _)| k == b"IDAT") {
+            let mut fdat = 2u32.to_be_bytes().to_vec();
+            fdat.extend(data);
+            put(&mut apng, b"fdAT", &fdat);
+        }
+        put(&mut apng, b"IEND", &[]);
+        let file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        std::fs::write(file.path(), &apng).unwrap();
+        // The frames are real: the APNG reader sees both.
+        {
+            use image::AnimationDecoder;
+            let reader = std::io::BufReader::new(std::fs::File::open(file.path()).unwrap());
+            let decoder = image::codecs::png::PngDecoder::new(reader).unwrap();
+            assert_eq!(decoder.apng().unwrap().into_frames().count(), 2);
+        }
+
+        let input_format = InputFormat("png".to_string());
+        for target in ["webp", "jpg", "ktx2", "pdf"] {
+            let req = make_request(
+                file.path().to_str().unwrap(),
+                &format!("/tmp/output.{target}"),
+                target,
+                80,
+                false,
+            );
+            let err = validate_image_conversion(&req, &input_format).unwrap_err();
+            assert!(err.to_string().contains("Animated PNG"), "{target}: {err}");
+        }
+        // A still PNG still passes.
+        let still = make_real_png();
+        let req = make_request(
+            still.path().to_str().unwrap(),
+            "/tmp/output.webp",
+            "webp",
+            80,
+            false,
+        );
         assert!(validate_image_conversion(&req, &input_format).is_ok());
     }
 
