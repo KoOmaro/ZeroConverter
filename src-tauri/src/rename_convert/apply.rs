@@ -526,12 +526,6 @@ fn convert_then_swap(
         }
     }
     crate::watch_folders::state::record_self_produced(&output, &job.final_path);
-    // Take the identity while the output is still ours in the work folder.
-    let undo = if job.keep_original && job.renamed_at.is_some() && job.current == job.final_path {
-        capture_identity(&output)
-    } else {
-        None
-    };
     if let Err(e) = zero_fs::rename_no_replace(&output, &job.final_path) {
         let err = refused(&job.final_path, e);
         if backup != job.current {
@@ -542,9 +536,6 @@ fn convert_then_swap(
             *original_at = Some(job.current.clone());
         }
         return Err(err);
-    }
-    if let Some(id) = undo {
-        super::self_renames::record_undo(&job.final_path, &job.original, id);
     }
     super::debug(&format!(
         "swap end {:?} elapsed={:?}",

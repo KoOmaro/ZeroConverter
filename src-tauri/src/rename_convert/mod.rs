@@ -2323,69 +2323,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_unchanged_kept_output_can_undo_a_swap_once() {
-        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
-        for case in ["replaced", "edited", "keep off", "undo"] {
-            let dir = tempfile::tempdir().unwrap();
-            let png = dir.path().join("a.png");
-            let webp = dir.path().join("a.webp");
-            image::RgbImage::new(8, 8).save(&png).unwrap();
-            let original = std::fs::read(&png).unwrap();
-            std::fs::rename(&png, &webp).unwrap();
-            rc.keep_original
-                .store(case != "keep off", Ordering::Relaxed);
-            let job = rc.build_rename_job(
-                &png,
-                &webp,
-                "png",
-                "webp".into(),
-                rule::Modifiers::default(),
-                &webp,
-                Some(std::time::Instant::now() - EXPLORER_RENAME_WAIT),
-                apply::capture_identity(&webp),
-            );
-            apply::run(&job, &rc.registry, &QuickOptions::default()).unwrap();
-            // The original moving back accounts for the first watcher event.
-            assert!(self_renames::consume(&webp, &png));
-            if job.keep_original {
-                assert!(zero_fs::rename_no_replace(&webp, &png).is_err());
-                assert_eq!(std::fs::read(&png).unwrap(), original);
-                std::fs::rename(&png, dir.path().join("saved.png")).unwrap();
-            }
-            let modified = std::fs::metadata(&webp).unwrap().modified().unwrap();
-            if case == "replaced" {
-                let saved = dir.path().join("saved.webp");
-                std::fs::rename(&webp, &saved).unwrap();
-                std::fs::copy(saved, &webp).unwrap();
-            } else if case == "edited" {
-                let mut bytes = std::fs::read(&webp).unwrap();
-                *bytes.last_mut().unwrap() ^= 1;
-                std::fs::write(&webp, bytes).unwrap();
-            }
-            std::fs::File::options()
-                .write(true)
-                .open(&webp)
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
-            zero_fs::rename_no_replace(&webp, &png).unwrap();
-            assert!(!self_renames::consume(&dir.path().join("other.webp"), &png));
-            let ignored = self_renames::consume(&webp, &png);
-            let content = crate::core::sniff::sniff_file(&png).unwrap();
-            let decision = rule::decide(
-                &webp,
-                &png,
-                rule::Content::Known(content),
-                |id| rc.known(id),
-                |s, t| rc.can_route(s, t),
-            );
-            assert!(matches!(decision, Decision::Convert { .. }));
-            assert_eq!(ignored, case == "undo", "{case}");
-            assert!(!self_renames::consume(&webp, &png));
-        }
-    }
-
-    #[test]
     fn keep_original_setting_applies_xor_to_rename_jobs_and_success_card() {
         crate::i18n::set("en");
         let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));

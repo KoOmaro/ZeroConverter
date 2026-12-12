@@ -7,9 +7,8 @@
 //   decision or an infinite ping-pong loop (e.g. `.ogg` <-> `.mp3` on
 //   Mismatch, Unknown, or Unreadable files).
 // ==============================================================================
-use super::apply::{self, FileIdentity};
-use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,7 +23,6 @@ const MAX_ENTRIES: usize = 1024;
 #[derive(Default)]
 pub(crate) struct SelfRenames {
     entries: HashMap<(String, String), Vec<Instant>>,
-    undos: VecDeque<(PathBuf, PathBuf, FileIdentity, Instant)>,
 }
 
 impl SelfRenames {
@@ -38,9 +36,6 @@ impl SelfRenames {
     }
 
     fn prune(&mut self, now: Instant) {
-        while self.undos.front().is_some_and(|entry| entry.3 <= now) {
-            self.undos.pop_front();
-        }
         self.entries.retain(|_, deadlines| {
             deadlines.retain(|&exp| exp > now);
             !deadlines.is_empty()
@@ -135,43 +130,13 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Explorer can reverse a kept swap after the watch already reported our
-/// move of the original. Only the converted file may use this second match.
-pub(super) fn record_undo(output: &Path, original: &Path, id: FileIdentity) {
-    let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
-    if t.undos.len() >= MAX_ENTRIES {
-        t.undos.pop_front();
-    }
-    t.undos.push_back((
-        output.to_owned(),
-        original.to_owned(),
-        id,
-        Instant::now() + TTL,
-    ));
-}
-
+/// Returns `true` and consumes one suppression token if `(old, new)` matches a
+/// recent rename initiated by ZeroConverter itself.
 pub(crate) fn consume(old: &Path, new: &Path) -> bool {
-    let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
-    if t.take(old, new, Instant::now()) {
-        return true;
-    }
-    let Some(i) = t
-        .undos
-        .iter()
-        .rposition(|(from, to, _, _)| from == old && to == new)
-    else {
-        return false;
-    };
-    let Some((_, _, expected, _)) = t.undos.remove(i) else {
-        return false;
-    };
-    drop(t);
-    let actual = apply::capture_identity(new);
-    let matched = actual == Some(expected);
-    super::debug(&format!(
-        "undo {old:?} -> {new:?} expected={expected:?} actual={actual:?} matched={matched}"
-    ));
-    matched
+    table()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take(old, new, Instant::now())
 }
 
 #[cfg(test)]
