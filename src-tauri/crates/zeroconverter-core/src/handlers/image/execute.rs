@@ -232,29 +232,34 @@ pub fn execute_image_conversion_with(
     }
 
     // SVG by content, as validate probed it: a PNG named `.svg` is a PNG.
-    let is_svg = super::probe::probe_image(input_path)?.0 == "svg";
+    let input_format = super::probe::probe_image(input_path)?.0;
+    let is_svg = input_format == "svg";
 
-    // Load image: SVG uses the dedicated rasterizer, raster uses the standard path
-    let mut img = if is_svg {
-        // Compute target dimensions for SVG vector scaling
-        let svg_dims = super::svg::validate_svg_dimensions(input_path)?;
-        let target_size = compute_resize_target(svg_dims.width, svg_dims.height, &options)
-            .or(Some((svg_dims.width, svg_dims.height)));
-        super::svg::rasterize_svg(input_path, target_size)?
-    } else {
-        // Defense-in-depth: reject oversized images before full pixel decode
-        crate::image_limits::validate_image_dimensions(input_path)?;
-
-        // The module the file's signature names decodes it.
-        super::formats::decode_file(input_path)?
-    };
     let target = request.output_format.0.to_lowercase();
     let module = super::formats::find(&target);
-    // Photos keep their date, place and camera where the output can hold them.
-    if !is_svg && module.is_some_and(|m| matches!(m.descriptor.id, "jpg" | "png" | "webp" | "avif"))
-    {
-        options.exif = super::exif::source_exif(input_path);
-    }
+    let keep_exif =
+        module.is_some_and(|m| matches!(m.descriptor.id, "jpg" | "png" | "webp" | "avif"));
+    let mut img = match input_format.as_str() {
+        "svg" => {
+            let dims = super::svg::validate_svg_dimensions(input_path)?;
+            let target_size = compute_resize_target(dims.width, dims.height, &options)
+                .or(Some((dims.width, dims.height)));
+            super::svg::rasterize_svg(input_path, target_size)?
+        }
+        #[cfg(feature = "heic")]
+        "heic" => super::formats::heic::decode_with_exif(
+            input_path,
+            keep_exif.then_some(&mut options.exif),
+        )?,
+        _ => {
+            crate::image_limits::validate_image_dimensions(input_path)?;
+            let image = super::formats::decode_file(input_path)?;
+            if keep_exif {
+                options.exif = super::exif::source_exif(input_path);
+            }
+            image
+        }
+    };
 
     // Apply Resizing if needed (SVG already scaled during rasterization)
     if !is_svg {
@@ -272,6 +277,10 @@ pub fn execute_image_conversion_with(
         let mut white_bg = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
         image::imageops::overlay(&mut white_bg, &rgba, 0, 0);
         img = image::DynamicImage::ImageRgba8(white_bg);
+    }
+
+    if target == "ktx2" && input_format == "png" {
+        super::formats::ktx2::linearize_tagged_png(input_path, &mut img)?;
     }
 
     // Every writable format is a module: it encodes to bytes, the write is shared.
@@ -1727,6 +1736,30 @@ mod tests {
         let f = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
         std::fs::write(f.path(), bytes).unwrap();
         f
+    }
+
+    #[test]
+    fn avif_round_trip_keeps_photo_exif() {
+        let input = jpg_with_photo_exif();
+        let dir = tempfile::tempdir().unwrap();
+        let avif = dir.path().join("photo.avif");
+        let png = dir.path().join("photo.png");
+        for (from, to, format) in [(input.path(), &avif, "avif"), (avif.as_path(), &png, "png")] {
+            execute_image_conversion(&make_request(
+                from.to_str().unwrap(),
+                to.to_str().unwrap(),
+                format,
+                90,
+                true,
+            ))
+            .unwrap();
+        }
+        let exif = crate::handlers::image::exif::source_exif(&png).expect("photo EXIF");
+        assert_eq!(&exif[38..58], b"2024:05:01 12:34:56\0");
+        assert_eq!(
+            image::metadata::Orientation::from_exif_chunk(&exif),
+            Some(image::metadata::Orientation::NoTransforms)
+        );
     }
 
     #[test]

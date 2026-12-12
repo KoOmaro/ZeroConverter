@@ -410,11 +410,23 @@ fn dimensions(path: &Path) -> Result<(u32, u32), AppError> {
 }
 
 fn decode(path: &Path) -> Result<DynamicImage, AppError> {
+    decode_with_exif(path, None)
+}
+
+/// The decoder checks both coded and displayed dimensions before decoding.
+/// When the target carries EXIF, use the same bytes for the photo details.
+pub(crate) fn decode_with_exif(
+    path: &Path,
+    exif_out: Option<&mut Option<Vec<u8>>>,
+) -> Result<DynamicImage, AppError> {
     let (bytes, prepass) = match read_content(path)? {
         Content::Av1 => {
             let avif_decode = super::avif::MODULE
                 .decode
                 .ok_or_else(|| AppError::Execute("AVIF decoding is not available".to_string()))?;
+            if let Some(out) = exif_out {
+                *out = isobmff::avif_exif(path).and_then(crate::handlers::image::exif::upright);
+            }
             return avif_decode(path);
         }
         Content::Hevc(bytes, prepass) => (bytes, prepass),
@@ -423,6 +435,9 @@ fn decode(path: &Path) -> Result<DynamicImage, AppError> {
     let ctx = heic_rs::context::Context::open(&bytes).map_err(map_heic_error)?;
     check_decodable(&ctx, &info)?;
     let transforms = primary_transforms(&ctx, info.primary_item)?;
+    if let Some(out) = exif_out {
+        *out = primary_exif(&ctx).and_then(crate::handlers::image::exif::upright);
+    }
 
     crate::image_limits::check_pixel_budget(&crate::image_limits::dimensions_from_pair(
         info.coded_width,
@@ -511,6 +526,10 @@ fn decode(path: &Path) -> Result<DynamicImage, AppError> {
 pub(crate) fn exif(path: &Path) -> Option<Vec<u8>> {
     let (bytes, _prepass) = read_and_prepass(path).ok()?;
     let ctx = heic_rs::context::Context::open(&bytes).ok()?;
+    primary_exif(&ctx)
+}
+
+fn primary_exif(ctx: &heic_rs::context::Context<'_>) -> Option<Vec<u8>> {
     ctx.exif(ctx.meta.primary)
         .ok()
         .flatten()

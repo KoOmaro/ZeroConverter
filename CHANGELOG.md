@@ -23,6 +23,13 @@
 - A freshly converted file is now remembered right away, so quitting soon after a conversion no longer lets it be converted again on the next start.
 - Turning off or removing a folder badge no longer deletes a `desktop.ini` you edited after the badge was added.
 - Pressing Download and restart again while an update is already installing no longer lets a second install start.
+- Files with long names now save correctly in deep Windows folders.
+- MP3 results show the bitrate actually written when the encoder lowers it for low sample rates.
+- Previews refresh after an image changes, even when its size and modified date stay the same.
+- SVG drawings open even when they start with a UTF-8 byte order mark or a character crosses the end of the header sample.
+- Converting an AVIF photo now keeps its camera details, date and location in formats that support EXIF.
+- KTX2 textures made from sRGB-tagged PNGs keep the right brightness and transparency.
+- Large HEIC photos now wait for available memory, and cached previews open without reloading the whole photo.
 
 ## 0.2.4
 

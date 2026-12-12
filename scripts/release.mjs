@@ -66,9 +66,9 @@ fs.copyFileSync(cliExe, path.join(tauriDir, "cli", "zeroconverter.exe"));
 // Release builds sign the update; contributor builds skip it (no key needed).
 const releaseConf = path.join(os.tmpdir(), "zeroconverter.release.conf.json");
 fs.writeFileSync(releaseConf, JSON.stringify({ bundle: { createUpdaterArtifacts: true } }));
-execFileSync("npm", ["run", "tauri", "--", "build", "--config", releaseConf], {
+const tauri = path.join(root, "node_modules", "@tauri-apps", "cli", "tauri.js");
+execFileSync(process.execPath, [tauri, "build", "--config", releaseConf], {
   stdio: "inherit",
-  shell: true,
 });
 
 const nsis = path.join(target, "release", "bundle", "nsis");

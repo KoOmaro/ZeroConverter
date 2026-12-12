@@ -67,6 +67,18 @@ pub(super) fn estimate_permits(
             if needs_ffmpeg {
                 return budget_mib;
             }
+            // HEIF probing needs the full compressed file. Reserve for it and
+            // the largest allowed surface before validation reads those bytes.
+            #[cfg(feature = "heic")]
+            if crate::handlers::image::formats::sniff_file(input)
+                .is_some_and(|m| m.descriptor.id == "heic")
+            {
+                return image_permits(
+                    crate::image_limits::MAX_IMAGE_PIXELS,
+                    metadata.len(),
+                    budget_mib,
+                );
+            }
             let Ok(dims) = crate::image_limits::read_image_dimensions(input) else {
                 return budget_mib;
             };
@@ -113,6 +125,33 @@ mod tests {
     fn overflow_is_saturating_and_bounded() {
         assert_eq!(image_permits(u64::MAX, u64::MAX, 1024), 1024);
         assert_eq!(permits_for_bytes(u64::MAX, 256), 256);
+    }
+
+    #[test]
+    #[cfg(feature = "heic")]
+    fn heic_admission_accounts_for_input_before_decoding() {
+        use crate::handlers::image::formats::heic::tests::HEIC_FIXTURE;
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("photo.bin");
+        std::fs::write(&input, HEIC_FIXTURE).unwrap();
+        let request = ConversionRequest {
+            family: AssetFamily::Image,
+            input_path: input.to_string_lossy().into_owned(),
+            output_path: String::new(),
+            output_root: String::new(),
+            output_format: crate::conversion::types::OutputFormat("jpg".to_owned()),
+            options: serde_json::json!({}),
+        };
+        let cost = estimate_permits(&request, 4096, false);
+        assert_eq!(
+            cost,
+            image_permits(
+                crate::image_limits::MAX_IMAGE_PIXELS,
+                HEIC_FIXTURE.len() as u64,
+                4096
+            )
+        );
+        assert_eq!(estimate_permits(&request, 256, false), 256);
     }
 
     #[test]

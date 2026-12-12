@@ -31,12 +31,10 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Frontend
-        run: |
-          npm ci
-          npm run build
-          npm run check:frontend-boundaries
-          npm run test:ui
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check:frontend-boundaries
+      - run: npm run test:ui
 
       - name: Third-party licenses (no GPL or AGPL)
         run: node scripts/licenses.mjs --check
@@ -52,6 +50,17 @@ jobs:
       - name: Tests
         working-directory: src-tauri
         run: cargo test --workspace --no-fail-fast --locked
+
+      - name: Check FFmpeg and FFprobe
+        run: |
+          foreach ($tool in 'ffmpeg', 'ffprobe') {
+            & $tool -version
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Video conversions with FFmpeg
+        working-directory: src-tauri
+        run: cargo test -p zeroconverter-core --locked --lib handlers::video::execute::tests:: -- --ignored
 
       - name: Engine without MP3 (LAME) builds
         working-directory: src-tauri

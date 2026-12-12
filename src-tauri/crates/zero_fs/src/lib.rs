@@ -181,8 +181,28 @@ pub fn commit(temp: &Path, dest: &Path, clobber: Clobber) -> io::Result<()> {
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
-    let (from_w, to_w) = (wide(from), wide(to));
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        // MoveFileExW needs the extended prefix for long paths. Resolve only
+        // the parent: the destination may not exist and the leaf may be a link.
+        let absolute = std::path::absolute(path)?;
+        let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"));
+        }
+        if wide.len() >= 260 {
+            let name = absolute.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = absolute.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            wide = parent
+                .canonicalize()?
+                .join(name)
+                .as_os_str()
+                .encode_wide()
+                .collect();
+        }
+        wide.push(0);
+        Ok(wide)
+    };
+    let (from_w, to_w) = (wide(from)?, wide(to)?);
     // No MOVEFILE_REPLACE_EXISTING: the call fails when `to` exists.
     // No MOVEFILE_COPY_ALLOWED: a cross-volume move fails instead of copying.
     if unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) } != 0 {
@@ -254,7 +274,7 @@ pub fn write_output(path: &Path, bytes: &[u8], clobber: Clobber) -> io::Result<(
     write_then_commit(path, bytes, SyncPolicy::Disposable, clobber)
 }
 
-/// Writes `bytes` to `<name>.tmp.<unique>` next to `path`, then renames it over
+/// Writes `bytes` to `zero.tmp.<unique>` next to `path`, then renames it over
 /// `path`. On any failure the temp file is removed and `path` is left untouched.
 pub fn write_atomic(path: &Path, bytes: &[u8], policy: SyncPolicy) -> io::Result<()> {
     write_then_commit(path, bytes, policy, Clobber::Replace)
@@ -266,25 +286,22 @@ fn write_then_commit(
     policy: SyncPolicy,
     clobber: Clobber,
 ) -> io::Result<()> {
-    let file_name = path
-        .file_name()
+    path.file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
-    let mut temp_name = file_name.to_os_string();
-    temp_name.push(format!(".tmp.{}", unique_token()));
-    let temp_path = path.with_file_name(temp_name);
+    let temp_path = path.with_file_name(format!("zero.tmp.{}", unique_token()));
+    let file = File::create_new(&temp_path)?;
 
     let mut guard = TempFileGuard {
         path: temp_path,
         committed: false,
     };
 
-    {
-        let mut file = File::create(&guard.path)?;
-        file.write_all(bytes)?;
-        if policy == SyncPolicy::Authoritative {
-            file.sync_all()?;
-        }
-    } // handle released before rename (required on Windows)
+    let mut file = file; // drop before the guard on failure
+    file.write_all(bytes)?;
+    if policy == SyncPolicy::Authoritative {
+        file.sync_all()?;
+    }
+    drop(file); // release before rename on Windows
 
     commit(&guard.path, path, clobber)?;
     guard.committed = true;
@@ -344,6 +361,19 @@ mod tests {
         // Replace is the user's explicit choice.
         commit(&temp, &dest, Clobber::Replace).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    }
+
+    #[test]
+    fn long_output_name_preserves_no_replace_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = dir.path().join("folder".repeat(12));
+        std::fs::create_dir(&deep).unwrap();
+        let dest = deep.join(format!("{}.jpg", "a".repeat(240)));
+        write_output(&dest, b"first", Clobber::Never).unwrap();
+        let err = write_output(&dest, b"second", Clobber::Never).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"first");
+        assert_eq!(std::fs::read_dir(&deep).unwrap().count(), 1);
     }
 
     #[test]

@@ -62,11 +62,16 @@ pub fn probe_is_svg(buffer: &[u8]) -> bool {
     let scan_len = buffer.len().min(4096);
     let text = match std::str::from_utf8(&buffer[..scan_len]) {
         Ok(s) => s,
-        Err(_) => return false, // Binary content cannot be SVG
+        // A bounded sample can end inside a UTF-8 character. The full
+        // document is still checked by validate_svg_content.
+        Err(e) if e.error_len().is_none() && scan_len == 4096 => {
+            std::str::from_utf8(&buffer[..e.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return false,
     };
 
     // Strip leading whitespace, XML declaration, and comments
-    let trimmed = skip_xml_preamble(text);
+    let trimmed = skip_xml_preamble(text.strip_prefix('\u{feff}').unwrap_or(text));
     trimmed.starts_with("<svg") || trimmed.starts_with("<SVG")
 }
 
@@ -325,6 +330,18 @@ mod tests {
     // ═══════════════════════════════════════════
     // Probe Tests
     // ═══════════════════════════════════════════
+
+    #[test]
+    fn svg_probe_accepts_bom_and_split_utf8_but_rejects_invalid_text() {
+        let start = r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><!--"#;
+        let svg = format!("{start}{}ö--></svg>", " ".repeat(4095 - start.len()));
+        for text in [format!("\u{feff}{svg}"), svg.clone()] {
+            assert!(probe_is_svg(&text.as_bytes()[..4096]));
+            validate_svg_dimensions(temp_svg(&text).path()).unwrap();
+        }
+        assert!(!probe_is_svg(b"<svg>\xff</svg>"));
+        assert!(validate_svg_content(&svg.as_bytes()[..4096]).is_err());
+    }
 
     #[test]
     fn probe_detects_direct_svg_root() {
