@@ -163,11 +163,21 @@ impl ConverterHandler for VideoHandler {
         }
         let source = find_descriptor(VIDEO_FORMATS, &ext).filter(|d| d.can_read);
         let dest = find_descriptor(VIDEO_FORMATS, &target).filter(|d| d.can_write);
-        match (source, dest) {
-            (Some(s), Some(d)) if s.id != d.id => Ok(()),
-            _ => Err(AppError::Validate(format!(
-                "Unsupported video conversion route: {ext} -> {target}"
-            ))),
+        let source = match (source, dest) {
+            (Some(s), Some(d)) if s.id != d.id => s,
+            _ => {
+                return Err(AppError::Validate(format!(
+                    "Unsupported video conversion route: {ext} -> {target}"
+                )))
+            }
+        };
+        // Recognised bytes must be the container the name says (as `probe`
+        // requires): a JPEG or a WAV named `.mp4` is refused.
+        match crate::sniff::sniff_file(input) {
+            Some(content) if !sniff_matches(source.id, content) => Err(AppError::Validate(
+                format!("File content ({content}) does not match its .{ext} name"),
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -189,6 +199,17 @@ mod tests {
     use super::*;
     use crate::conversion::types::AssetFamily;
     use crate::test_utils::{create_malformed_file, make_request, MalformedMode};
+
+    /// A JPEG named `.mp4` passed validation and reached FFmpeg.
+    #[test]
+    fn validate_refuses_bytes_that_are_not_the_named_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpeg = dir.path().join("clip.mp4");
+        std::fs::write(&jpeg, b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00").unwrap();
+        let req = make_request(AssetFamily::Video, &jpeg, Path::new("o.mkv"), "mkv", None);
+        let err = VideoHandler.validate(&req).unwrap_err().to_string();
+        assert!(err.contains("does not match"), "{err}");
+    }
 
     #[test]
     fn every_target_declares_options_that_validation_agrees_with() {

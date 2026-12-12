@@ -167,19 +167,14 @@ where
         .ok_or_else(|| AppError::Execute("No audio track found".into()))?;
     let track_id = track.id;
     // For lossless containers with exact frame counts, a premature EOF
-    // must not be mistaken for successful decoding.
-    let exact_frame_count = input.extension().and_then(|s| s.to_str()).is_some_and(|s| {
-        ["wav", "flac", "aiff", "aif"]
-            .iter()
-            .any(|ext| s.eq_ignore_ascii_case(ext))
-    });
+    // must not be mistaken for successful decoding. The container is read
+    // from the bytes, so a cut WAV renamed to `.mp3` is still checked.
+    let container = crate::sniff::sniff_file(input);
+    let exact_frame_count = matches!(container, Some("wav" | "flac" | "aiff"));
     // Symphonia derives AIFF frame counts from the SSND chunk length, which
     // includes its 8-byte offset/blockSize header, so it over-reports by up to
     // ceil(8 / bytes-per-frame) frames. Subtract that slack before comparing.
-    let is_aiff = input
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("aiff") || s.eq_ignore_ascii_case("aif"));
+    let is_aiff = container == Some("aiff");
     let aiff_slack = if is_aiff {
         let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(1) as u64;
         let bytes = u64::from(track.codec_params.bits_per_sample.unwrap_or(16)).div_ceil(8);
@@ -305,6 +300,22 @@ mod tests {
             "Encoded to FLAC at 24-bit: the 32-bit float source was rounded to 24-bit; 1 sample above full scale was clipped"
         );
         assert_eq!(count_clipped(&[0.0, 1.0, -1.0, 1.01, -2.0, f32::NAN]), 2);
+    }
+
+    /// A cut-off WAV failed as `.wav` but passed as `.mp3` or `.mp4`: the
+    /// length check followed the name, not the bytes.
+    #[test]
+    fn a_cut_wav_fails_whatever_its_name() {
+        let wav = create_test_wav(1, 44_100, 1_000);
+        let mut bytes = std::fs::read(wav.path()).unwrap();
+        bytes.truncate(45_000);
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["cut.wav", "cut.mp3", "cut.mp4"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let err = stream_pcm(&path, |_, _| Ok(())).unwrap_err();
+            assert!(err.to_string().contains("Truncated audio"), "{name}: {err}");
+        }
     }
 
     #[test]
