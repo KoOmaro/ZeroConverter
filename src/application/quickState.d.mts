@@ -1,4 +1,4 @@
-import type { QuickJobInfo } from "./renameConvert";
+import type { QuickJobInfo, QuickOptions } from "./renameConvert";
 import type { OptionValues } from "./outputOptions.mjs";
 
 export type QuickState =
@@ -7,5 +7,12 @@ export type QuickState =
 
 export function loadQuickState(
   info: Promise<QuickJobInfo | null>,
-  savedValues: Promise<OptionValues>
+  savedValues: Promise<OptionValues>,
+  read: (key: string) => Promise<unknown>
 ): Promise<QuickState>;
+
+export function saveQuickChoices(
+  info: QuickJobInfo,
+  options: QuickOptions,
+  write: (key: string, value: QuickOptions) => Promise<void>
+): Promise<void>;

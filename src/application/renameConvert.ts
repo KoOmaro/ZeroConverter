@@ -3,6 +3,8 @@ import { renameGateway, type QuickJobInfo, type QuickOptions, type WatchedFolder
 import { pickFolder } from "../platform/tauri/dialogGateway";
 import i18n from "../i18n";
 import { SettingsManager } from "./settingsStore";
+import { getSetting, setSetting } from "../platform/tauri/settingsGateway";
+import { loadQuickState, saveQuickChoices } from "./quickState.mjs";
 import { windowChrome } from "../platform/tauri/windowGateway";
 
 export type { QuickJobInfo, QuickOptions, WatchedFolder };
@@ -103,11 +105,17 @@ export function useRenameConvert() {
 }
 
 export const quickJob = {
-  info: renameGateway.quickInfo,
-  confirm: renameGateway.quickConfirm,
+  load: (id: string) => loadQuickState(
+    renameGateway.quickInfo(id),
+    SettingsManager.load().then((settings) => settings.optionValues),
+    getSetting,
+  ),
+  async confirm(id: string, info: QuickJobInfo, options: QuickOptions) {
+    // A settings failure must not prevent the requested conversion.
+    await saveQuickChoices(info, options, setSetting).catch(() => {});
+    await renameGateway.quickConfirm(id, options);
+  },
   cancel: renameGateway.quickCancel,
-  /** The options last chosen in the main window, so `+` starts from them. */
-  savedValues: () => SettingsManager.load().then((settings) => settings.optionValues),
   /** Grows or shrinks the `+` window to its content, so Convert is never cut off. */
   fitWindow: (width: number, height: number) =>
     windowChrome.setSize(width, Math.min(QUICK_MAX_HEIGHT, Math.ceil(height))).catch(() => {}),

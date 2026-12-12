@@ -1,22 +1,40 @@
-/**
- * What the `+` window needs before it can show anything: the parked job and the
- * values last chosen in the main window. Pure, tested with node:test.
- */
+import { isAllowed, withValue } from "./outputOptions.mjs";
+
+// Large files also open this window on plain renames and menu conversions.
+// The job doesn't distinguish those from an explicit +, so keep them separate.
+function quickKey(info) {
+  return info.large_bytes == null ? `quick:${info.family}:${info.target}` : null;
+}
+
+/** Only the validated quickRequest goes into settings, before the window closes. */
+export async function saveQuickChoices(info, options, write) {
+  const key = quickKey(info);
+  if (key && Object.keys(options).length) await write(key, options);
+}
 
 /**
- * Waits for both, so the fields never show the engine's defaults first and then
- * jump (or overwrite what the user typed meanwhile). Saved values that cannot be
- * read mean the engine's defaults; a job that cannot be read is gone.
- *
- * `maxSide` is the text the longest-side field starts with: the `@N` typed in
- * the new name, if any. The window's choice is what runs (the engine drops the
- * name's `@N` when the window sends a resize).
+ * Wait for all starting values so late settings never overwrite a user's edit.
+ * Only restore options the engine still offers in the + window.
  */
-export async function loadQuickState(info, savedValues) {
+export async function loadQuickState(info, savedValues, read) {
   const [job, saved] = await Promise.allSettled([info, savedValues]);
   const parked = job.status === "fulfilled" ? job.value : null;
   if (!parked) return { status: "gone", info: null, values: {}, maxSide: "" };
-  const values = saved.status === "fulfilled" && saved.value ? saved.value : {};
-  const maxSide = typeof parked.max_size === "number" ? String(parked.max_size) : "";
+  let values = saved.status === "fulfilled" && saved.value ? saved.value : {};
+  const key = quickKey(parked);
+  const last = key && read ? await read(key).catch(() => undefined) : undefined;
+  for (const spec of parked.options) {
+    if (spec.quick && isAllowed(spec, last?.[spec.key])) {
+      values = withValue(values, spec, parked.family, parked.target, last[spec.key]);
+    }
+  }
+
+  // Only a square fit box means the same thing as a longest-side limit.
+  // An explicit @N stays visible even if out of range, so it can be corrected.
+  const resize = last ?? (key ? values[parked.family] : undefined);
+  const width = parked.options.find((spec) => spec.key === "resize_width");
+  const side = width && resize?.resize_mode === "fit_box" && resize.resize_width === resize.resize_height
+    && isAllowed(width, resize.resize_width) ? resize.resize_width : null;
+  const maxSide = String(parked.max_size ?? side ?? "");
   return { status: "ready", info: parked, values, maxSide };
 }
