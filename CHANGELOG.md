@@ -43,6 +43,8 @@
 - Watched folders now save their history in batches to reduce disk activity during large imports.
 - Bulk renames now show one options window at a time and restore excess renames when the waiting list fills up.
 - Watched folders now retry waiting files automatically after you install FFmpeg in ZeroConverter.
+- With Keep the original file on, immediately undoing a conversion rename in Explorer no longer converts the unchanged output back. (#15)
+- Folder conversions now count time already spent waiting for Explorer and can start before every file has been inspected. (#3)
 
 ## 0.2.4
 
