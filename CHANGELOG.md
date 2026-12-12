@@ -6,6 +6,7 @@
 
 - Files that fail the first read now show an error and are skipped when you convert the batch.
 - Selecting another photo no longer leaves the previous preview on screen if the new one is slow to load or unavailable.
+- Desktop notifications now count only the current batch and no longer report cancelled batches as successful.
 
 ## 0.2.4
 

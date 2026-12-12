@@ -44,3 +44,35 @@ test("switching photos hides the previous preview immediately, even when the nex
   assert.equal(pending, undefined);
   assert.equal(useThumbnail("b.png"), null);
 });
+
+test("batch cards count only this run and never call cancellations a success", () => {
+  const cards = [];
+  let run;
+  const { useBatchCompletionNotice } = loadWindowModule("./notifications.ts", {
+    react: {
+      useEffect: fn => fn(),
+      useRef: initial => run ??= { current: initial },
+    },
+    "../i18n": { default: { t: (key, args) => key + (args?.count ?? "") } },
+    "../platform/tauri/receiptGateway": { receiptGateway: {
+      async show(card) { cards.push(card); },
+    } },
+  }, { document: { hasFocus: () => false } });
+  const update = (status, completed, failed, cancelled) =>
+    useBatchCompletionNotice({ status, completed, failed, cancelled, queued: 0 });
+  update("Active", 0, 0, 0);
+  update("Completed", 0, 0, 1);
+  assert.equal(cards.length, 0);
+  update("Active", 0, 0, 1);
+  update("Completed", 0, 1, 1);
+  update("Active", 0, 1, 1);
+  update("Completed", 1, 1, 1);
+  assert.equal(cards[0].tone, "failure");
+  assert.equal(cards[1].tone, "success");
+  assert.equal(cards[1].title, "notice.allDone1");
+  update("Active", 1, 1, 1);
+  update("Draining", 2, 1, 1);
+  update("Completed", 2, 1, 2);
+  assert.equal(cards[2].tone, "warning");
+  assert.match(cards[2].body, /status.cancelled/);
+});

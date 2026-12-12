@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { QueueSummaryDto } from "./converterTypes";
 import i18n from "../i18n";
 import { navigationGateway } from "../platform/tauri/navigationGateway";
 import {
@@ -144,40 +145,38 @@ export function useActivityRequests(open: () => void) {
   }, [open]);
 }
 
-interface SummaryLike {
-  status: string;
-  completed: number;
-  failed: number;
-}
-
 /**
  * When a batch finishes while ZeroConverter is in the background, show a
  * desktop card: the artist does not have to keep checking the window.
  */
-export function useBatchCompletionNotice(summary: SummaryLike | null | undefined) {
-  const [wasActive, setWasActive] = useState(false);
+export function useBatchCompletionNotice(summary: QueueSummaryDto | null) {
+  // Terminal jobs stay in the queue until it is cleared. Keep the last
+  // settled counts, even if the first active snapshot already has results.
+  const run = useRef({ active: false, before: summary });
   useEffect(() => {
     if (!summary) return;
-    const active = summary.status === "Active" || summary.status === "Draining";
-    if (active) {
-      setWasActive(true);
+    if (summary.status === "Active" || summary.status === "Draining" || summary.queued > 0) {
+      run.current.active = true;
+      run.current.before ??= summary;
       return;
     }
-    if (!wasActive) return;
-    setWasActive(false);
-    if (document.hasFocus()) return;
-    const { completed, failed } = summary;
-    notifyDesktop(
-      failed === 0
-        ? { tone: "success", title: i18n.t("notice.allDone", { count: completed }), body: i18n.t("notice.allDoneBody") }
-        : {
-            tone: completed === 0 ? "failure" : "warning",
-            title:
-              completed === 0
-                ? i18n.t("notice.allFailed", { count: failed })
-                : i18n.t("notice.someFailed", { done: completed, failed }),
-            body: i18n.t("notice.failedBody"),
-          },
-    );
-  }, [summary, wasActive]);
+    const { active, before } = run.current;
+    run.current = { active: false, before: summary };
+    if (!active || !before || summary.status !== "Completed" || document.hasFocus()) return;
+    const completed = summary.completed - before.completed;
+    const failed = summary.failed - before.failed;
+    const cancelled = summary.cancelled - before.cancelled;
+    if (completed + failed === 0) return;
+    notifyDesktop({
+      tone: completed === 0 ? "failure" : failed || cancelled ? "warning" : "success",
+      title: failed === 0
+        ? i18n.t("notice.allDone", { count: completed })
+        : completed === 0
+          ? i18n.t("notice.allFailed", { count: failed })
+          : i18n.t("notice.someFailed", { done: completed, failed }),
+      body: cancelled
+        ? `${i18n.t("status.cancelled")}: ${cancelled}`
+        : i18n.t(failed ? "notice.failedBody" : "notice.allDoneBody"),
+    });
+  }, [summary]);
 }
