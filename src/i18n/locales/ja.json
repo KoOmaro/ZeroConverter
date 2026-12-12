@@ -437,7 +437,7 @@
       "bangFoldersOnly": "! はフォルダーを自動変換フォルダーにする記号です。",
       "folderCollisionBody": "{{name}} というフォルダーが既に存在するため、このフォルダー名は {{current}} のままになりました。",
       "folderStillNamed": "フォルダー名は {{name}} のままです。",
-      "folderNoFfmpeg": "FFmpeg 待機中: {{count}}。開いたウィンドウでダウンロードしてから、「既存のファイルを今すぐ変換」をクリックしてください。",
+      "folderNoFfmpeg": "FFmpeg のインストール待ち: {{count}} 件。設定で FFmpeg をインストールすると、ZeroConverter が自動的に再試行します。",
       "folderLarge": "100 MB を超えているためスキップ: {{count}}。対象に含めるには設定で「100 MB を超えるファイルも変換する」をオンにしてください。",
       "folderStopped": "自動変換の一時停止または終了により中断: {{count}}。",
       "icoTooLarge": "{{name}} は {{width}}×{{height}} px です（ICO は最大 {{max}}×{{max}} px です。設定で「256×256 に収める」を選択してください）。",

@@ -193,7 +193,7 @@ impl WatchStateStore {
         if let Some(parent) = state_file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        zero_fs::save_json_atomic(state_file, self, zero_fs::SyncPolicy::Disposable)
+        zero_fs::save_json_atomic(state_file, self, zero_fs::SyncPolicy::Authoritative)
             .map_err(|e| e.to_string())?;
         self.pending_results = 0;
         Ok(())

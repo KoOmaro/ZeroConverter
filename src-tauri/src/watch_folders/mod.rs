@@ -1257,6 +1257,42 @@ impl WatchFolders {
         Ok(())
     }
 
+    /// A normal rescan keeps the history. Only entries marked as waiting
+    /// for FFmpeg become eligible again now that it is available.
+    pub fn ffmpeg_installed(&self) {
+        let Some(tx) = self.raw_tx.get() else { return };
+        if !self.enabled.load(Ordering::Relaxed) || self.quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let waiting: HashSet<String> = self
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rules
+            .iter()
+            .filter(|(_, entries)| entries.values().any(|e| e.needs_ffmpeg))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let rules = self.rules.lock().unwrap_or_else(|e| e.into_inner());
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        for rule in rules
+            .iter()
+            .filter(|r| r.enabled && waiting.contains(&r.id))
+        {
+            if let Some(st) = live
+                .get(&rule.id)
+                .filter(|s| s.watching && !s.missing_paused)
+            {
+                let _ = tx.send(RawWatchMsg::Rescan {
+                    rule_id: rule.id.clone(),
+                    generation: Some(st.generation),
+                    folder: PathBuf::from(&rule.path),
+                    cold_start: false,
+                });
+            }
+        }
+    }
+
     /// Triggers an immediate scan of existing files inside `rule_id`.
     /// Clears `Failed` and `SkippedLarge` stamps so retried files convert, while
     /// preserving `Converted` stamps when `overwrite` is off and the target file
@@ -3322,10 +3358,13 @@ mod tests {
                 "{old:?} must not convert"
             );
         }
+        wf.shut_down(Duration::ZERO);
+        let saved = WatchStateStore::load(&wf.state_file_path().unwrap());
         assert!(
-            wf.store.lock().unwrap().rules["r-old"].contains_key("renamed.png"),
-            "the record follows the rename"
+            saved.rules["r-old"].contains_key("renamed.png"),
+            "the record follows the rename on disk"
         );
+        assert!(saved.rules["r-old"].contains_key("fresh.webp"));
     }
 
     /// Updating to a version that reads HEIC never converts the HEIC photos
@@ -3730,6 +3769,43 @@ mod tests {
         wf.remove_rule_with(&added.id, || Ok(())).unwrap();
         assert!(wf.upsert_rule_with(late, false, || Ok(())).is_err());
         assert!(wf.rules.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ffmpeg_install_rescans_only_active_waiting_rules_without_clearing_history() {
+        let (wf, _data) = quiet_harness();
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        wf.raw_tx.set(tx).unwrap();
+        let stamp = SourceStamp {
+            vol: 1,
+            index: 2,
+            size: 3,
+            mtime: 4,
+            sample_hash: 5,
+        };
+        for id in ["active", "paused", "offline", "other"] {
+            recycling_rule(&wf, id, &dir.path().join(id));
+            let mut live = LiveRule::new(&wf.root_token());
+            live.watching = id != "offline";
+            live.generation = 7;
+            wf.live.lock().unwrap().insert(id.into(), live);
+            if id != "other" {
+                wf.record_needs_ffmpeg(id, "clip.mov".into(), stamp);
+            }
+            wf.record_stamp(id, "bad.png".into(), stamp, StampKind::Failed);
+        }
+        wf.rules.lock().unwrap()[1].enabled = false;
+        wf.ffmpeg_installed();
+        assert!(matches!(rx.try_recv(), Ok(RawWatchMsg::Rescan {
+            rule_id, generation: Some(7), folder, cold_start: false
+        }) if rule_id == "active" && folder == dir.path().join("active")));
+        wf.enabled.store(false, Ordering::Relaxed);
+        wf.ffmpeg_installed();
+        assert!(rx.try_recv().is_err());
+        let store = wf.store.lock().unwrap();
+        assert!(store.waits_for_ffmpeg("active", "clip.mov"));
+        assert!(store.matches("active", "bad.png", stamp));
     }
 
     #[test]

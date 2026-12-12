@@ -455,7 +455,7 @@
       "bangFoldersOnly": "! transforme un dossier en dossier de conversion automatique.",
       "folderCollisionBody": "Un dossier nommé {{name}} existe déjà ; ce dossier a donc gardé le nom {{current}}.",
       "folderStillNamed": "Le dossier s'appelle toujours {{name}}.",
-      "folderNoFfmpeg": "En attente de FFmpeg : {{count}}. Téléchargez-le dans la fenêtre ouverte, puis cliquez sur Convertir les fichiers existants maintenant.",
+      "folderNoFfmpeg": "En attente de FFmpeg : {{count}}. Installez FFmpeg dans les paramètres et ZeroConverter réessaiera automatiquement.",
       "folderLarge": "Ignorés car supérieurs à 100 MB : {{count}}. Activez Convertir les fichiers de plus de 100 MB dans Paramètres pour les inclure.",
       "folderStopped": "Arrêtés car la conversion automatique a été mise en pause ou se fermait : {{count}}.",
       "icoTooLarge": "{{name}} mesure {{width}}×{{height}} px (ICO accepte jusqu'à {{max}}×{{max}} px ; choisissez Adapter à 256×256 dans Paramètres).",

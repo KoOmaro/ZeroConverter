@@ -38,6 +38,7 @@
 - Watched folders now notice replacement files with the same size and date when the drive supplies a different file ID.
 - Watched folders now save their history in batches to reduce disk activity during large imports.
 - Bulk renames now show one options window at a time and restore excess renames when the waiting list fills up.
+- Watched folders now retry waiting files automatically after you install FFmpeg in ZeroConverter.
 
 ## 0.2.4
 

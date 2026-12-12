@@ -437,7 +437,7 @@
       "bangFoldersOnly": "! 用于将文件夹设为自动转换文件夹。",
       "folderCollisionBody": "名为 {{name}} 的文件夹已存在，因此此文件夹保留为 {{current}}。",
       "folderStillNamed": "文件夹名称仍为 {{name}}。",
-      "folderNoFfmpeg": "等待 FFmpeg：{{count}}。请在打开的窗口中下载后点击“立即转换现有文件”。",
+      "folderNoFfmpeg": "正在等待安装 FFmpeg 的文件数：{{count}}。在设置中安装 FFmpeg 后，ZeroConverter 会自动重试。",
       "folderLarge": "因超过 100 MB 已跳过：{{count}}。可在“设置”中开启“转换超过 100 MB 的文件”。",
       "folderStopped": "因自动转换已暂停或正在退出而停止：{{count}}。",
       "icoTooLarge": "{{name}} 为 {{width}}×{{height}} px（ICO 最大支持 {{max}}×{{max}} px；请在设置中选择缩放到 256×256）。",
