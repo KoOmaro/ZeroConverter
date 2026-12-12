@@ -543,8 +543,12 @@ fn convert_then_swap(
         }
         return Err(err);
     }
-    if let Some(id) = undo {
-        super::self_renames::record_undo(&job.final_path, &job.original, id);
+    // Without a link nothing could give the original back after Ctrl+Z, so
+    // the undo is then handled as a new rename (it converts again).
+    if let Some(id) = undo.filter(|_| backup == job.original) {
+        if let Some(link) = link_original(&backup) {
+            super::self_renames::record_undo(&job.final_path, &job.original, id, link);
+        }
     }
     super::debug(&format!(
         "swap end {:?} elapsed={:?}",
@@ -607,9 +611,32 @@ fn plain(e: &AppError) -> String {
     }
 }
 
+/// A hard link to the kept original in a hidden folder next to it: no data
+/// is copied. `None` where links are not possible (FAT, exFAT, some shares).
+fn link_original(original: &Path) -> Option<PathBuf> {
+    let dir = original
+        .parent()?
+        .join(format!(".zc-undo-{}", uuid::Uuid::new_v4().simple()));
+    let link = dir.join(original.file_name()?);
+    std::fs::create_dir(&dir).ok()?;
+    platform::hide(&dir);
+    if std::fs::hard_link(original, &link).is_err() {
+        let _ = std::fs::remove_dir(&dir);
+        return None;
+    }
+    Some(link)
+}
+
+pub(crate) fn drop_link(link: &Path) {
+    let _ = std::fs::remove_file(link);
+    if let Some(dir) = link.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// Sends the original to the Recycle Bin. Tests delete instead so runs do
 /// not fill the developer's bin.
-fn recycle(path: &Path) -> bool {
+pub(crate) fn recycle(path: &Path) -> bool {
     #[cfg(not(test))]
     {
         trash::delete(path).is_ok()

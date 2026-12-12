@@ -1153,6 +1153,10 @@ impl RenameConvert {
         {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        // The table is shared by every test running at once.
+        if !cfg!(test) {
+            self_renames::forget_undos();
+        }
     }
 
     /// The app did not close after all (an update failed to install): jobs
@@ -2370,7 +2374,6 @@ mod tests {
                 .unwrap();
             zero_fs::rename_no_replace(&webp, &png).unwrap();
             assert!(!self_renames::consume(&dir.path().join("other.webp"), &png));
-            let ignored = self_renames::consume(&webp, &png);
             let content = crate::core::sniff::sniff_file(&png).unwrap();
             let decision = rule::decide(
                 &webp,
@@ -2380,9 +2383,45 @@ mod tests {
                 |s, t| rc.can_route(s, t),
             );
             assert!(matches!(decision, Decision::Convert { .. }));
+            let ignored = self_renames::consume(&webp, &png);
             assert_eq!(ignored, case == "undo", "{case}");
+            if case == "undo" {
+                assert_eq!(std::fs::read(&png).unwrap(), original);
+            }
             assert!(!self_renames::consume(&webp, &png));
         }
+    }
+
+    /// Explorer's Ctrl+Z renames the result over the kept original without
+    /// asking; the original must come back and the result go to the bin.
+    #[test]
+    fn ctrl_z_over_a_kept_original_gives_the_original_back() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        rc.keep_original.store(true, Ordering::Relaxed);
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("a.png");
+        let webp = dir.path().join("a.webp");
+        image::RgbImage::new(8, 8).save(&png).unwrap();
+        let original = std::fs::read(&png).unwrap();
+        std::fs::rename(&png, &webp).unwrap();
+        let job = rc.build_rename_job(
+            &png,
+            &webp,
+            "png",
+            "webp".into(),
+            rule::Modifiers::default(),
+            &webp,
+            Some(std::time::Instant::now() - EXPLORER_RENAME_WAIT),
+            apply::capture_identity(&webp),
+        );
+        apply::run(&job, &rc.registry, &QuickOptions::default()).unwrap();
+        // The original moving back accounts for the first watcher event.
+        assert!(self_renames::consume(&webp, &png));
+        std::fs::rename(&webp, &png).unwrap();
+        assert!(self_renames::consume(&webp, &png));
+        assert_eq!(std::fs::read(&png).unwrap(), original);
+        // Nothing else is left, the hidden link folder included.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

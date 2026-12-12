@@ -17,14 +17,28 @@ use std::time::{Duration, Instant};
 /// bursts, short enough never to suppress a deliberate later retry.
 const TTL: Duration = Duration::from_secs(5);
 
+/// Explorer's Ctrl+Z often comes well after the conversion.
+const UNDO_TTL: Duration = Duration::from_secs(60);
+
 /// Hard cap on pending tokens so unconsumed entries (e.g. unwatched folders)
 /// can never grow unbounded.
 const MAX_ENTRIES: usize = 1024;
 
+/// A kept conversion Explorer's Ctrl+Z may reverse: the result at `output`,
+/// the original at `original`, and a hidden hard link to the original.
+struct Undo {
+    output: PathBuf,
+    original: PathBuf,
+    output_id: FileIdentity,
+    link: PathBuf,
+    deadline: Instant,
+}
+
 #[derive(Default)]
 pub(crate) struct SelfRenames {
     entries: HashMap<(String, String), Vec<Instant>>,
-    undos: VecDeque<(PathBuf, PathBuf, FileIdentity, Instant)>,
+    undos: VecDeque<Undo>,
+    sweeping: bool,
 }
 
 impl SelfRenames {
@@ -38,9 +52,6 @@ impl SelfRenames {
     }
 
     fn prune(&mut self, now: Instant) {
-        while self.undos.front().is_some_and(|entry| entry.3 <= now) {
-            self.undos.pop_front();
-        }
         self.entries.retain(|_, deadlines| {
             deadlines.retain(|&exp| exp > now);
             !deadlines.is_empty()
@@ -137,17 +148,92 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Explorer can reverse a kept swap after the watch already reported our
 /// move of the original. Only the converted file may use this second match.
-pub(super) fn record_undo(output: &Path, original: &Path, id: FileIdentity) {
+///
+/// Explorer's undo renames the result over the kept original without asking,
+/// so `link` (a hard link to the original) is what gives the original back.
+pub(super) fn record_undo(output: &Path, original: &Path, output_id: FileIdentity, link: PathBuf) {
     let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
+    let mut dropped = Vec::new();
     if t.undos.len() >= MAX_ENTRIES {
-        t.undos.pop_front();
+        dropped.extend(t.undos.pop_front());
     }
-    t.undos.push_back((
-        output.to_owned(),
-        original.to_owned(),
-        id,
-        Instant::now() + TTL,
-    ));
+    t.undos.push_back(Undo {
+        output: output.to_owned(),
+        original: original.to_owned(),
+        output_id,
+        link,
+        deadline: Instant::now() + UNDO_TTL,
+    });
+    let start_sweeper = !t.sweeping;
+    t.sweeping = true;
+    drop(t);
+    dropped.iter().for_each(forget);
+    if start_sweeper {
+        std::thread::spawn(sweep);
+    }
+}
+
+/// Removes expired undo links, then stops once none are left.
+fn sweep() {
+    loop {
+        std::thread::sleep(Duration::from_secs(5));
+        let (expired, done) = take_expired(Instant::now());
+        expired.iter().for_each(forget);
+        if done {
+            return;
+        }
+    }
+}
+
+fn take_expired(now: Instant) -> (Vec<Undo>, bool) {
+    let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
+    let mut expired = Vec::new();
+    while t.undos.front().is_some_and(|u| u.deadline <= now) {
+        expired.extend(t.undos.pop_front());
+    }
+    let done = t.undos.is_empty();
+    if done {
+        t.sweeping = false;
+    }
+    (expired, done)
+}
+
+/// On quit: no Ctrl+Z can reach us any more.
+pub(super) fn forget_undos() {
+    let all: Vec<Undo> = table()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .undos
+        .drain(..)
+        .collect();
+    all.iter().for_each(forget);
+}
+
+/// Drops the link, unless it has become the only copy of the original.
+// shortcut: a crash before this runs leaves the hidden `.zc-undo-*` folder.
+fn forget(u: &Undo) {
+    let original = apply::capture_identity(&u.original);
+    if original.is_some() && original == apply::capture_identity(&u.link) {
+        apply::drop_link(&u.link);
+    } else {
+        super::debug(&format!("undo link kept {:?}", u.link));
+    }
+}
+
+/// Explorer's Ctrl+Z put the result over the kept original: send the result
+/// to the Recycle Bin and give the original its name back. `false` when
+/// nothing was changed, so the rename is handled like any other.
+fn restore(u: &Undo) -> bool {
+    if !u.link.exists() || !apply::recycle(&u.original) {
+        super::debug(&format!("undo restore skipped {:?}", u.original));
+        return false;
+    }
+    match rename_no_replace(&u.link, &u.original) {
+        Ok(()) => apply::drop_link(&u.link),
+        // The link stays: it is the only copy of the original now.
+        Err(e) => super::debug(&format!("undo restore failed {:?}: {e}", u.link)),
+    }
+    true
 }
 
 pub(crate) fn consume(old: &Path, new: &Path) -> bool {
@@ -158,20 +244,25 @@ pub(crate) fn consume(old: &Path, new: &Path) -> bool {
     let Some(i) = t
         .undos
         .iter()
-        .rposition(|(from, to, _, _)| from == old && to == new)
+        .rposition(|u| u.output == old && u.original == new)
     else {
         return false;
     };
-    let Some((_, _, expected, _)) = t.undos.remove(i) else {
+    let Some(undo) = t.undos.remove(i) else {
         return false;
     };
     drop(t);
     let actual = apply::capture_identity(new);
-    let matched = actual == Some(expected);
+    let matched = actual == Some(undo.output_id);
     super::debug(&format!(
-        "undo {old:?} -> {new:?} expected={expected:?} actual={actual:?} matched={matched}"
+        "undo {old:?} -> {new:?} expected={:?} actual={actual:?} matched={matched}",
+        undo.output_id
     ));
-    matched
+    if !matched {
+        forget(&undo);
+        return false;
+    }
+    restore(&undo)
 }
 
 #[cfg(test)]
@@ -211,6 +302,33 @@ mod tests {
 
         t.record(a, b, now);
         assert!(!t.take(a, b, now + TTL + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_forgotten_undo_drops_the_link_unless_it_is_the_only_copy() {
+        for replaced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let original = dir.path().join("a.png");
+            std::fs::write(&original, b"original").unwrap();
+            let link_dir = dir.path().join(".zc-undo-test");
+            std::fs::create_dir(&link_dir).unwrap();
+            let link = link_dir.join("a.png");
+            std::fs::hard_link(&original, &link).unwrap();
+            if replaced {
+                let result = dir.path().join("result");
+                std::fs::write(&result, b"result").unwrap();
+                std::fs::rename(&result, &original).unwrap();
+            }
+            forget(&Undo {
+                output: dir.path().join("a.webp"),
+                original,
+                output_id: apply::capture_identity(&link).unwrap(),
+                link: link.clone(),
+                deadline: Instant::now(),
+            });
+            assert_eq!(link.exists(), replaced, "replaced={replaced}");
+            assert_eq!(link_dir.exists(), replaced, "replaced={replaced}");
+        }
     }
 
     #[test]
