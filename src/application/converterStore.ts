@@ -118,7 +118,8 @@ export function useBatchConverter() {
   const cancelVideoEngine = useCallback(() => {
     converterClient.cancelVideoEngine().catch(() => {});
   }, []);
-  const [isSettingsLoaded, setIsSettingsLoaded] = useState(false);
+  const [settingsStatus, setSettingsStatus] = useState<"loading" | "loaded" | "failed">("loading");
+  const settingsEdited = useRef(false);
 
   // 🔴 Preflight State
   const [preflightResult, setPreflightResult] = useState<PreflightResultDto | null>(null);
@@ -150,20 +151,29 @@ export function useBatchConverter() {
 
   // 🔴 Settings Lifecycle: Load on Mount
   useEffect(() => {
+    let disposed = false;
     SettingsManager.load().then(settings => {
+      if (disposed) return;
       setFormat(settings.format);
       setOverwrite(settings.overwrite);
       setRecycleOriginal(settings.recycleOriginal);
       setOutputDirectory(settings.outputDirectory);
       setFamilyFormats(settings.familyFormats);
       setOptionValues(settings.optionValues);
-      setIsSettingsLoaded(true);
+      settingsEdited.current = false;
+      setSettingsStatus("loaded");
+    }).catch(e => {
+      if (disposed) return;
+      setSettingsStatus("failed");
+      setError(i18n.t("error.settingsSave", { detail: String(e) }));
     });
+    return () => { disposed = true; };
   }, []);
 
-  // 🔴 Settings Lifecycle: Save on Change
+  // Neither loading preferences nor choosing a supported fallback is a user edit.
   useEffect(() => {
-    if (!isSettingsLoaded) return;
+    if (settingsStatus !== "loaded" || !settingsEdited.current) return;
+    settingsEdited.current = false;
     SettingsManager.save({
       format,
       overwrite,
@@ -172,7 +182,7 @@ export function useBatchConverter() {
       familyFormats,
       optionValues,
     }).catch((e) => setError(i18n.t("error.settingsSave", { detail: String(e) })));
-  }, [format, overwrite, recycleOriginal, outputDirectory, familyFormats, optionValues, isSettingsLoaded]);
+  }, [format, overwrite, recycleOriginal, outputDirectory, familyFormats, optionValues, settingsStatus]);
 
   // Detected families in current batch (excluding unknown)
   const detectedFamilies = useMemo(() => {
@@ -415,11 +425,13 @@ export function useBatchConverter() {
   const selectOutputDirectory = useCallback(async () => {
     const selected = await pickOutputDirectory(i18n.t("dialog.selectOutput"));
     if (selected) {
+      settingsEdited.current = true;
       setOutputDirectory(selected);
     }
   }, []);
 
   const clearOutputDirectory = useCallback(() => {
+    settingsEdited.current = true;
     setOutputDirectory(null);
   }, []);
 
@@ -461,7 +473,7 @@ export function useBatchConverter() {
   // Persisted settings may name formats that no longer exist or have no route.
   // Reconcile after BOTH the backend capability load and persisted setting load.
   useEffect(() => {
-    if (!capabilities || !isSettingsLoaded) return;
+    if (!capabilities || settingsStatus === "loading") return;
     const safeFormat = pickSupportedFormat(format, availableFormats);
     if (safeFormat !== format) setFormat(safeFormat);
     setFamilyFormats(previous => {
@@ -476,7 +488,7 @@ export function useBatchConverter() {
       }
       return changed ? next : previous;
     });
-  }, [capabilities, isSettingsLoaded, availableFormats, familyFormatOptions, format]);
+  }, [capabilities, settingsStatus, availableFormats, familyFormatOptions, format]);
 
   // Typed numbers that cannot be sent (or conditional numbers left blank) block
   // Convert while their option is in the panel, folded rail or not.
@@ -642,11 +654,13 @@ export function useBatchConverter() {
   }, [syncQueue, clearAll]);
 
   const setFamilyFormat = useCallback((family: string, fmt: string) => {
+    settingsEdited.current = true;
     setFamilyFormats(prev => ({ ...prev, [family]: fmt }));
   }, []);
 
   /** Sets one option for converting `family` files to `target`. */
   const setOptionValue = useCallback((family: string, target: string, spec: OptionSpecDto, value: OptionValue) => {
+    settingsEdited.current = true;
     setOptionValues(prev => withValue(prev, spec, family, target, value));
   }, []);
 
@@ -665,6 +679,7 @@ export function useBatchConverter() {
   /** The engine's own fix for a preflight warning, applied to the options. */
   const applySuggestion = useCallback((action: string, family: string, target: string) => {
     if (action !== "FIT_BOX_256") return;
+    settingsEdited.current = true;
     const specs = optionSpecsFor(capabilities, family, target);
     const set: Record<string, OptionValue> = { resize_mode: "fit_box", resize_width: 256, resize_height: 256 };
     setOptionValues(prev => specs
@@ -703,10 +718,10 @@ export function useBatchConverter() {
     cancelVideoEngine,
     preflightResult,
     setSelectedPendingId,
-    setFormat,
+    setFormat: (value: string) => { settingsEdited.current = true; setFormat(value); },
     setFamilyFormat,
-    setOverwrite,
-    setRecycleOriginal,
+    setOverwrite: (value: boolean) => { settingsEdited.current = true; setOverwrite(value); },
+    setRecycleOriginal: (value: boolean) => { settingsEdited.current = true; setRecycleOriginal(value); },
     selectOutputDirectory,
     clearOutputDirectory,
     addFiles,

@@ -30,21 +30,33 @@ function withoutLegacy(saved: Record<string, unknown>): Partial<AppSettings> {
   return rest as Partial<AppSettings>;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export class SettingsManager {
   static async load(): Promise<AppSettings> {
-    try {
-      const saved = await getSetting<Record<string, unknown>>('app_settings');
-      if (saved) {
-        return {
-          ...DEFAULT_SETTINGS,
-          ...withoutLegacy(saved),
-          optionValues: migrateLegacySettings(saved),
-        };
-      }
-    } catch (e) {
-      console.warn("Failed to load settings:", e);
+    const read = () => getSetting<unknown>("app_settings");
+    const saved = await read().catch(read);
+    if (saved === undefined) return DEFAULT_SETTINGS;
+    if (!isRecord(saved)
+      || ("format" in saved && typeof saved.format !== "string")
+      || ("overwrite" in saved && typeof saved.overwrite !== "boolean")
+      || ("recycleOriginal" in saved && typeof saved.recycleOriginal !== "boolean")
+      || ("outputDirectory" in saved && saved.outputDirectory !== null && typeof saved.outputDirectory !== "string")
+      || ("familyFormats" in saved && (!isRecord(saved.familyFormats)
+        || Object.values(saved.familyFormats).some(v => typeof v !== "string")))
+      || ("optionValues" in saved && (!isRecord(saved.optionValues)
+        || Object.values(saved.optionValues).some(scope => !isRecord(scope)
+          || Object.values(scope).some(v => v !== null && typeof v === "object"))))
+    ) {
+      throw new Error("Invalid conversion settings. The saved settings were left unchanged.");
     }
-    return DEFAULT_SETTINGS;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...withoutLegacy(saved),
+      optionValues: migrateLegacySettings(saved),
+    };
   }
 
   /** Saves run one after another, so a later save never reads, merges and

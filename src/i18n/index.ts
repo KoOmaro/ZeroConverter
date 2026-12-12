@@ -72,15 +72,15 @@ void i18n.use(initReactI18next).init({
 });
 
 /** Rust makes the tray menu and the notices; it follows the window's language. Only the main window reports. */
-function tellRust(lng: string) {
-  if (window.location.hash === "" || window.location.hash === "#/") reportUiLanguage(lng).catch(() => {});
+function tellRust(lng: string, persist: boolean) {
+  if (window.location.hash === "" || window.location.hash === "#/") reportUiLanguage(lng, persist).catch(() => {});
 }
 
 applyToDocument(i18n.language as LocaleCode);
-tellRust(i18n.language);
+tellRust(i18n.language, false);
 i18n.on("languageChanged", (lng) => {
   applyToDocument(lng as LocaleCode);
-  tellRust(lng);
+  tellRust(lng, true);
 });
 
 export function setLanguagePreference(pref: LanguagePreference) {

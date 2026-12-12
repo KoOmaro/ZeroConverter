@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as thumbnailCache from "./thumbnailCache.mjs";
+import * as outputOptions from "./outputOptions.mjs";
 
 // Exercise the window code without starting a webview or calling desktop APIs.
 function loadWindowModule(file, imports, globals = {}) {
@@ -75,4 +76,31 @@ test("batch cards count only this run and never call cancellations a success", (
   update("Completed", 2, 1, 2);
   assert.equal(cards[2].tone, "warning");
   assert.match(cards[2].body, /status.cancelled/);
+});
+
+test("a failed settings read retries and never replaces saved preferences with defaults", async () => {
+  let reads = 0;
+  let saved = { outputDirectory: "D:/Out", optionValues: { "image:jpg": { quality: 72 } } };
+  const writes = [];
+  const { SettingsManager } = loadWindowModule("./settingsStore.ts", {
+    "./outputOptions.mjs": outputOptions,
+    "../platform/tauri/settingsGateway": {
+      async getSetting() {
+        if (++reads === 1 || saved === "locked") throw Error("locked");
+        return saved;
+      },
+      async setSetting(_, value) { writes.push(value); },
+    },
+  });
+  const loaded = await SettingsManager.load();
+  assert.equal(loaded.outputDirectory, saved.outputDirectory);
+  assert.equal(loaded.optionValues["image:jpg"].quality, 72);
+  saved = "locked";
+  await assert.rejects(SettingsManager.save({ overwrite: true }), /locked/);
+  saved = { outputDirectory: 300 };
+  await assert.rejects(SettingsManager.save({ overwrite: true }));
+  assert.equal(writes.length, 0);
+  saved = undefined;
+  await SettingsManager.save({ overwrite: true });
+  assert.equal(writes[0].overwrite, true);
 });

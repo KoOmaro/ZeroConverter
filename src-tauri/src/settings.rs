@@ -194,33 +194,26 @@ fn save_with(
     // Only a missing file starts from defaults. A file that is there but
     // cannot be read must never be replaced by defaults: that would wipe
     // every other setting (and all auto-convert folders).
-    let mut last_err = None;
-    let mut current = None;
-    for attempt in 0..READ_TRIES {
+    let mut attempt = 1;
+    let mut s = loop {
         match read() {
             Ok(bytes) => {
-                current = Some(Ok(bytes));
-                break;
+                break serde_json::from_slice(&bytes).map_err(|e| {
+                    format!("The settings file is invalid, so nothing was changed. Check the file and try again. ({e})")
+                })?;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                current = Some(Err(e));
-                break;
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break Settings::default(),
+            Err(_) if attempt < READ_TRIES => {
+                attempt += 1;
+                std::thread::sleep(READ_RETRY_WAIT);
             }
             Err(e) => {
-                last_err = Some(e);
-                if attempt + 1 < READ_TRIES {
-                    std::thread::sleep(READ_RETRY_WAIT);
-                }
+                return Err(format!(
+                    "The settings file could not be read, so nothing was changed. Try again in a moment. ({e})"
+                ));
             }
         }
-    }
-    let Some(current) = current else {
-        let e = last_err.map_or_else(String::new, |e| e.to_string());
-        return Err(format!(
-            "The settings file could not be read, so nothing was changed. Try again in a moment. ({e})"
-        ));
     };
-    let mut s = from_read(current);
     change(&mut s);
     let write = || -> std::io::Result<()> {
         if let Some(dir) = p.parent() {
@@ -344,6 +337,16 @@ mod tests {
         let saved = from_read(std::fs::read(&file));
         assert!(!saved.auto_update);
         assert_eq!(saved.watch_folders.len(), 1);
+    }
+
+    #[test]
+    fn invalid_settings_survive_a_language_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("app-settings.json");
+        let original = br#"{"notify_volume":300,"watch_folders":[{"id":"keep-me"}]}"#;
+        std::fs::write(&file, original).unwrap();
+        assert!(save_at(&file, |s| s.language = "tr".into()).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
     }
 
     #[test]
