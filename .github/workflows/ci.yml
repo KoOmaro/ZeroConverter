@@ -51,8 +51,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace --no-fail-fast --locked
 
-      - name: Check FFmpeg and FFprobe
+      - name: Install FFmpeg and FFprobe
         run: |
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($tool in 'ffmpeg', 'ffprobe') {
             & $tool -version
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
