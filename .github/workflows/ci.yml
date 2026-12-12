@@ -60,7 +60,7 @@ jobs:
 
       - name: Video conversions with FFmpeg
         working-directory: src-tauri
-        run: cargo test -p zeroconverter-core --locked --lib handlers::video::execute::tests:: -- --ignored
+        run: cargo test -p zeroconverter-core --locked --lib 'handlers::video::execute::tests::' -- --ignored
 
       - name: Engine without MP3 (LAME) builds
         working-directory: src-tauri
