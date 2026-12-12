@@ -29,7 +29,7 @@ export function applyMetadata(files, results, probedPaths, thumbnailUrl = () => 
         kind: meta.kind,
         probeStatus: meta.probe_status,
         durationSeconds: meta.duration_seconds,
-        status: meta.kind === "unknown" ? "Unsupported" : "Ready",
+        status: meta.kind === "unknown" ? "Unsupported" : meta.probe_status === "Failed" ? "Error" : "Ready",
         thumbnailSrc: meta.kind === "image" ? thumbnailUrl(file.path) : undefined,
         sampleRate: meta.sample_rate,
         channels: meta.channels,

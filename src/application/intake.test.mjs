@@ -50,6 +50,17 @@ test("an unknown kind is unsupported and has no thumbnail", () => {
   assert.equal(file.thumbnailSrc, undefined);
 });
 
+test("a failed image probe leaves only the readable PNG ready", () => {
+  const paths = ["bad.png", "good.png", "unknown.bin"];
+  const results = [
+    meta(paths[0], "image", { probe_status: "Failed" }),
+    meta(paths[1]),
+    meta(paths[2], "unknown", { probe_status: "Failed" }),
+  ];
+  const files = applyMetadata(paths.map(p => pending(p)), results, paths);
+  assert.deepEqual(files.map(f => f.status), ["Error", "Ready", "Unsupported"]);
+});
+
 test("a failed probe marks only the probed files that are still waiting", () => {
   const files = [pending("C:\\a.png"), pending("C:/b.png"), pending("C:\\c.png", { status: "Ready" }), pending("C:\\d.png")];
   const out = markProbeFailed(files, ["C:\\a.png", "C:\\b.png", "C:\\c.png"]);

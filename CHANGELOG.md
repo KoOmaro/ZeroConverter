@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Files that fail the first read now show an error and are skipped when you convert the batch.
+
 ## 0.2.4
 
 ### Added
