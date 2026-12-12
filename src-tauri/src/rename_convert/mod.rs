@@ -27,6 +27,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 static KNOWN_EXTENSIONS: OnceLock<HashSet<String>> = OnceLock::new();
@@ -550,7 +551,12 @@ impl RenameConvert {
             crate::watch_folders::state(app).on_directory_renamed(app, &event.old, &event.new);
             return;
         };
-        debug(&format!("folder {:?} -> {plan:?}", event.new));
+        let at = event.at;
+        debug(&format!(
+            "folder event received {:?} -> {plan:?} queued={:?}",
+            event.new,
+            at.elapsed()
+        ));
         let name = plan
             .settled_path
             .file_name()
@@ -560,7 +566,7 @@ impl RenameConvert {
         let upper = plan.target.to_uppercase();
         if let Some((title, body)) = folder_refusal(&plan) {
             // Put back `event.old` (never a refused/reserved `settled_path` like `CON`).
-            let Some(restored_dir) = rename_back(&event.new, &event.old) else {
+            let Some(restored_dir) = rename_back(&event.new, &event.old, at) else {
                 return;
             };
             let old_display = base_name(&event.old);
@@ -581,7 +587,7 @@ impl RenameConvert {
             notify(app, Tone::Warning, &tr(title, &[]), &body);
             return;
         }
-        let Some(folder) = rename_back(&event.new, &plan.settled_path) else {
+        let Some(folder) = rename_back(&event.new, &plan.settled_path, at) else {
             return;
         };
         if plan.modifiers.auto_watch {
@@ -589,13 +595,7 @@ impl RenameConvert {
             return;
         }
 
-        let Some(FolderPlan {
-            jobs,
-            taken,
-            large,
-            keep,
-        }) = self.plan_folder(&folder, &plan)
-        else {
+        let Some(mut batch) = self.plan_folder(&folder, &plan) else {
             notify(
                 app,
                 Tone::Warning,
@@ -607,31 +607,39 @@ impl RenameConvert {
             );
             return;
         };
-        debug(&format!("folder planned: {} jobs", jobs.len()));
-        if jobs.is_empty() {
-            notify(
-                app,
-                Tone::Warning,
-                &tr("rename.folderNothingTitle", &[("name", &name)]),
-                &if large > 0 {
-                    tr("rename.folderNothingLarge", &[])
-                } else {
-                    tr("rename.folderNothingNone", &[("format", &upper)])
-                },
-            );
-            return;
-        }
-
         let this = Arc::clone(self);
         let app = app.clone();
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
-            let counts = this.run_folder(&jobs, keep);
+            let started = Instant::now();
+            let counts = this.run_folder(&mut batch, &plan, at);
             if counts.no_ffmpeg > 0 {
                 crate::tray::open_settings(&app, "video");
             }
-            let (tone, body) = folder_summary(&counts, large, taken, keep, started.elapsed());
-            notify(&app, tone, &format!("{name} → {upper}"), &body);
+            if counts == FolderCounts::default() {
+                notify(
+                    &app,
+                    Tone::Warning,
+                    &tr("rename.folderNothingTitle", &[("name", &name)]),
+                    &if batch.large > 0 {
+                        tr("rename.folderNothingLarge", &[])
+                    } else {
+                        tr("rename.folderNothingNone", &[("format", &upper)])
+                    },
+                );
+            } else {
+                let (tone, body) = folder_summary(
+                    &counts,
+                    batch.large,
+                    batch.taken,
+                    batch.keep,
+                    started.elapsed(),
+                );
+                notify(&app, tone, &format!("{name} → {upper}"), &body);
+            }
+            debug(&format!(
+                "folder card sent {folder:?} since_event={:?}",
+                at.elapsed()
+            ));
         });
     }
 
@@ -715,18 +723,27 @@ impl RenameConvert {
     /// The files of `folder` that become `plan.target`. `None` when the
     /// folder holds too many files.
     fn plan_folder(&self, folder: &Path, plan: &rule::FolderConvert) -> Option<FolderPlan> {
+        let started = Instant::now();
         let files = folder_files(folder);
+        debug(&format!(
+            "folder scan {folder:?} files={} elapsed={:?}",
+            files.len(),
+            started.elapsed()
+        ));
         if files.len() > MAX_FOLDER_FILES {
             return None;
         }
-        let keep = self.should_keep_original(plan.modifiers.keep_original);
-        let mut jobs = Vec::new();
-        let mut taken = 0usize;
-        let mut large = 0usize;
-        // Final names already given to a job: `a.png` and `a.jpg` both want
-        // `a.webp`, and only the first may have it (names ignore case).
-        let mut claimed = HashSet::new();
-        for file in files {
+        Some(FolderPlan {
+            files: files.into_iter(),
+            keep: self.should_keep_original(plan.modifiers.keep_original),
+            ..Default::default()
+        })
+    }
+
+    // Plan in scan order so a.png and a.jpg still compete for a.webp in
+    // that order. Each worker can start as soon as its own job is ready.
+    fn next_folder_job(&self, batch: &mut FolderPlan, plan: &rule::FolderConvert) -> Option<Job> {
+        for file in batch.files.by_ref() {
             let Some(content) = crate::core::sniff::sniff_file(&file) else {
                 continue;
             };
@@ -743,52 +760,49 @@ impl RenameConvert {
             // A folder convert never asks per file: large ones wait for
             // the user to convert them one by one.
             if large_input(&file).is_some() {
-                large += 1;
+                batch.large += 1;
                 continue;
             }
             let final_path = file.with_extension(&plan.target);
-            if final_path.exists() || !claimed.insert(final_path.to_string_lossy().to_lowercase()) {
-                taken += 1;
+            if final_path.exists()
+                || !batch
+                    .claimed
+                    .insert(final_path.to_string_lossy().to_lowercase())
+            {
+                batch.taken += 1;
                 continue;
             }
             let Some(admitted_id) = apply::capture_identity(&file) else {
                 continue;
             };
-            jobs.push(Job {
+            return Some(Job {
                 current: file.clone(),
                 original: file,
                 final_path,
                 source: self.canonical(content),
                 target: plan.target.clone(),
-                keep_original: keep,
+                keep_original: batch.keep,
                 max_size: plan.modifiers.max_size,
                 from_menu: false,
                 renamed_at: None,
                 admitted_id: Some(admitted_id),
             });
         }
-        Some(FolderPlan {
-            jobs,
-            taken,
-            large,
-            keep,
-        })
+        None
     }
 
     /// Converts the jobs where they lie, a few at a time.
-    fn run_folder(&self, jobs: &[Job], keep: bool) -> FolderCounts {
-        // FFmpeg already uses every core; pictures and audio go in parallel.
-        let workers = if jobs.iter().any(|j| {
-            let fam = self.registry.resolve_family(&j.source);
-            fam == AssetFamily::Video || self.registry.needs_ffmpeg(&fam, &j.target)
-        }) {
-            1
-        } else {
-            std::thread::available_parallelism()
-                .map_or(4, |n| n.get())
-                .min(jobs.len())
-        };
-        let next = std::sync::atomic::AtomicUsize::new(0);
+    fn run_folder(
+        &self,
+        batch: &mut FolderPlan,
+        plan: &rule::FolderConvert,
+        at: Instant,
+    ) -> FolderCounts {
+        let workers = self.slots.max.min(batch.files.len());
+        let next = Mutex::new(batch);
+        let ffmpeg = Slots::new(1);
+        let first = std::sync::Once::new();
+        let last = Mutex::new(None);
         let (done, failed, not_binned, stopped, no_ffmpeg, busy) = (
             std::sync::atomic::AtomicUsize::new(0),
             std::sync::atomic::AtomicUsize::new(0),
@@ -800,8 +814,14 @@ impl RenameConvert {
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(job) = jobs.get(i) else { break };
+                    let job = {
+                        let mut batch = next.lock().unwrap_or_else(|e| e.into_inner());
+                        let started = Instant::now();
+                        let job = self.next_folder_job(&mut batch, plan);
+                        batch.planning += started.elapsed();
+                        job
+                    };
+                    let Some(job) = job else { break };
                     // A file another job is converting is left to it; once
                     // the app is quitting nothing more starts.
                     let Some(claim) = self.claim(&job.current) else {
@@ -809,18 +829,30 @@ impl RenameConvert {
                         counter.fetch_add(1, Ordering::Relaxed);
                         continue;
                     };
-                    // One budget for the whole app: single jobs and every
-                    // folder share the same slots.
+                    // FFmpeg uses every core. Wait for it before taking one
+                    // of the slots shared with other folders and single jobs.
+                    let family = self.registry.resolve_family(&job.source);
+                    let _encoder = (family == AssetFamily::Video
+                        || self.registry.needs_ffmpeg(&family, &job.target))
+                    .then(|| ffmpeg.take(|| self.stopped()));
                     let slot = self.slots.take(|| self.stopped());
+                    first.call_once(|| {
+                        debug(&format!(
+                            "folder first job start {:?} since_event={:?}",
+                            job.current,
+                            at.elapsed()
+                        ))
+                    });
                     let result =
-                        apply::run_unless(job, &self.registry, &QuickOptions::default(), &|| {
+                        apply::run_unless(&job, &self.registry, &QuickOptions::default(), &|| {
                             self.stopped()
                         });
+                    *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(at.elapsed());
                     drop(slot);
                     drop(claim);
                     let counter = match &result {
                         Ok(d) => {
-                            if !keep && !d.original_recycled {
+                            if !job.keep_original && !d.original_recycled {
                                 not_binned.fetch_add(1, Ordering::Relaxed);
                             }
                             &done
@@ -836,6 +868,17 @@ impl RenameConvert {
                 });
             }
         });
+        let batch = next.into_inner().unwrap_or_else(|e| e.into_inner());
+        debug(&format!(
+            "folder planning {:?} elapsed={:?}",
+            plan.settled_path, batch.planning
+        ));
+        if let Some(end) = last.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            debug(&format!(
+                "folder last job end {:?} since_event={end:?}",
+                plan.settled_path
+            ));
+        }
         FolderCounts {
             done: done.into_inner(),
             failed: failed.into_inner(),
@@ -1544,30 +1587,36 @@ fn restore(
     ok
 }
 
+fn folder_notice_wait(event_at: Instant, now: Instant) -> Option<Duration> {
+    apply::remaining_wait(event_at, now, EXPLORER_RENAME_WAIT)
+}
+
 /// Renames a folder back, retrying while Explorer still holds it. Returns
 /// where the folder is now, or `None` when the folder at `now` is no longer
 /// the one that was renamed (swapped during the wait) or cannot be checked:
 /// then nothing is moved, and nothing there may be scanned or watched.
-fn rename_back(now: &Path, before: &Path) -> Option<PathBuf> {
+fn rename_back(now: &Path, before: &Path, event_at: Instant) -> Option<PathBuf> {
     // Taken before the wait: the folder found afterwards must be this one.
     let id = crate::watch_folders::state::file_index_id(now)?;
     // Explorer must finish its own rename first, or it shows "The file or
     // folder does not exist". It says so with a shell notice; a rename made
-    // elsewhere sends none, and then the full wait passes.
-    let started = std::time::Instant::now();
-    let heard = shell_notice::wait_for_folder_rename(now, EXPLORER_RENAME_WAIT);
-    debug(&format!(
-        "folder notice heard={heard} after {:?}",
-        started.elapsed()
-    ));
+    // elsewhere sends none. Time in the dispatch queue counts toward the wait.
+    let started = Instant::now();
+    let budget = folder_notice_wait(event_at, started);
+    let heard = budget.is_some_and(|left| shell_notice::wait_for_folder_rename(now, left));
     if heard {
         // Explorer still looks at the new name once more right after its notice.
         std::thread::sleep(EXPLORER_SETTLE);
     }
+    debug(&format!(
+        "folder Explorer wait {now:?} budget={budget:?} heard={heard} elapsed={:?}",
+        started.elapsed()
+    ));
+    let moving = Instant::now();
     let result = move_folder_back(now, before, id);
     debug(&format!(
-        "folder now {result:?} after {:?}",
-        started.elapsed()
+        "folder move back {now:?} -> {result:?} elapsed={:?}",
+        moving.elapsed()
     ));
     result
 }
@@ -1659,8 +1708,11 @@ fn attributes(entry: &std::fs::DirEntry) -> u32 {
 }
 
 /// The files a folder conversion takes on, and the ones it leaves out.
+#[derive(Default)]
 struct FolderPlan {
-    jobs: Vec<Job>,
+    files: std::vec::IntoIter<PathBuf>,
+    claimed: HashSet<String>,
+    planning: Duration,
     /// The new name is taken (by a file, or by another file of the folder).
     taken: usize,
     /// Over 100 MB: converted one by one only.
@@ -1957,6 +2009,18 @@ pub fn state(app: &AppHandle) -> Arc<RenameConvert> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn folder_notice_wait_counts_time_in_the_dispatch_queue() {
+        let at = Instant::now();
+        assert_eq!(folder_notice_wait(at, at), Some(EXPLORER_RENAME_WAIT));
+        assert_eq!(
+            folder_notice_wait(at, at + Duration::from_secs(1)),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(folder_notice_wait(at, at + EXPLORER_RENAME_WAIT), None);
+        assert_eq!(folder_notice_wait(at, at + Duration::from_secs(2)), None);
+    }
+
     /// A file another program holds open (moves allowed, reads denied) has no
     /// identity: it must keep the new name rather than take the old one.
     #[cfg(windows)]
@@ -2091,6 +2155,32 @@ mod tests {
     }
 
     #[test]
+    fn folder_checks_the_limit_before_planning_one_job_at_a_time() {
+        let rc = RenameConvert::new(Arc::new(ConverterRegistry::standard()));
+        let dir = tempfile::tempdir().unwrap();
+        let plan = rule::FolderConvert {
+            target: "webp".into(),
+            modifiers: rule::Modifiers::default(),
+            settled_path: dir.path().to_owned(),
+        };
+        for name in ["a.png", "b.png"] {
+            image::RgbImage::new(8, 8)
+                .save(dir.path().join(name))
+                .unwrap();
+        }
+        let mut batch = rc.plan_folder(dir.path(), &plan).unwrap();
+        let first = rc.next_folder_job(&mut batch, &plan).unwrap();
+        assert_eq!(batch.files.len(), 1);
+        assert_eq!(batch.claimed.len(), 1);
+        assert!(first.admitted_id.is_some());
+        assert_eq!(first.keep_original, batch.keep);
+        for n in 2..=MAX_FOLDER_FILES {
+            std::fs::File::create(dir.path().join(n.to_string())).unwrap();
+        }
+        assert!(rc.plan_folder(dir.path(), &plan).is_none());
+    }
+
+    #[test]
     fn a_folder_that_converts_fully_reports_success() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -2115,14 +2205,12 @@ mod tests {
             modifiers: rule::Modifiers::default(),
             settled_path: dir.path().to_path_buf(),
         };
+        let mut batch = rc.plan_folder(root, &plan).unwrap();
+        let counts = rc.run_folder(&mut batch, &plan, Instant::now());
         let FolderPlan {
-            jobs,
-            taken,
-            large,
-            keep,
-        } = rc.plan_folder(root, &plan).unwrap();
-        assert_eq!((jobs.len(), taken, large, keep), (3, 2, 0, false));
-        let counts = rc.run_folder(&jobs, keep);
+            taken, large, keep, ..
+        } = batch;
+        assert_eq!((taken, large, keep), (2, 0, false));
         assert_eq!(
             counts,
             FolderCounts {
@@ -2448,17 +2536,13 @@ mod tests {
             });
             let plan =
                 rule::decide_folder(&folder, &renamed, |id| rc.writable(id)).expect("folder plan");
+            let mut batch = rc.plan_folder(&folder, &plan).unwrap();
+            assert_eq!(batch.keep, expected_keep);
+            assert_eq!(batch.files.len(), 1);
+            let counts = rc.run_folder(&mut batch, &plan, Instant::now());
             let FolderPlan {
-                jobs,
-                taken,
-                large,
-                keep,
-            } = rc.plan_folder(&folder, &plan).unwrap();
-            assert_eq!(keep, expected_keep);
-            assert_eq!(jobs.len(), 1);
-            assert_eq!(jobs[0].keep_original, expected_keep);
-
-            let counts = rc.run_folder(&jobs, keep);
+                taken, large, keep, ..
+            } = batch;
             assert_eq!(counts.done, 1);
             assert_eq!(src_img.exists(), expected_keep);
             assert!(folder.join("a.webp").exists());
@@ -2992,8 +3076,8 @@ mod tests {
             modifiers: rule::Modifiers::default(),
             settled_path: dir.path().to_path_buf(),
         };
-        let FolderPlan { jobs, keep, .. } = rc.plan_folder(dir.path(), &plan).unwrap();
-        assert_eq!(jobs.len(), 1);
+        let mut batch = rc.plan_folder(dir.path(), &plan).unwrap();
+        assert_eq!(batch.files.len(), 1);
 
         let held: Vec<_> = (0..rc.slots.max)
             .map(|_| rc.slots.take(|| false).unwrap())
@@ -3001,7 +3085,7 @@ mod tests {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let counts = rc.run_folder(&jobs, keep);
+                let counts = rc.run_folder(&mut batch, &plan, Instant::now());
                 let _ = done_tx.send(counts);
             });
             assert!(
