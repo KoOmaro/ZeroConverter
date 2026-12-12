@@ -530,6 +530,19 @@ pub fn inspect_with_label<R: Read + Seek>(
     file_len: u64,
     label: &str,
 ) -> Result<Transforms, AppError> {
+    let meta = read_meta(reader, file_len, label)?;
+    // A missing or second `meta` box is reported by avif-parse.
+    match meta {
+        Some(body) => inspect_meta(&body, label),
+        None => Ok(Transforms::default()),
+    }
+}
+
+fn read_meta<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    label: &str,
+) -> Result<Option<Vec<u8>>, AppError> {
     let mut pos = 0u64;
     let mut meta: Option<Vec<u8>> = None;
     // Fewer than 8 trailing bytes cannot hold a box header; avif-parse stops
@@ -559,11 +572,61 @@ pub fn inspect_with_label<R: Read + Seek>(
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|e| io_error(label, e))?;
-    // A missing or second `meta` box is reported by avif-parse.
-    match meta {
-        Some(body) => inspect_meta(&body, label),
-        None => Ok(Transforms::default()),
+    Ok(meta)
+}
+
+/// Only an Exif item describing the primary picture belongs to the output.
+pub(crate) fn avif_exif(path: &std::path::Path) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let label = "AVIF";
+    let meta = read_meta(&mut file, len, label).ok()??;
+    let boxes = children(meta.get(4..)?, label).ok()?;
+    let body = |kind: &[u8; 4]| boxes.iter().find(|c| &c.kind == kind).map(|c| c.body);
+    let primary = read_pitm(body(b"pitm")?, label).ok()?;
+    let mut types = Vec::new();
+    check_iinf_with_types(body(b"iinf")?, label, &mut types).ok()?;
+    let mut refs = Bytes(body(b"iref")?, label);
+    let (version, _) = refs.full_box().ok()?;
+    let id = |r: &mut Bytes<'_, '_>| match version {
+        0 => r.u16().map(u32::from).ok(),
+        1 => r.u32().ok(),
+        _ => None,
+    };
+    let mut descriptions = std::collections::HashSet::new();
+    for link in children(refs.0, label).ok()? {
+        if &link.kind != b"cdsc" {
+            continue;
+        }
+        let mut r = Bytes(link.body, label);
+        let from = id(&mut r)?;
+        for _ in 0..r.u16().ok()? {
+            if id(&mut r)? == primary {
+                descriptions.insert(from);
+            }
+        }
     }
+    let (item, _) = types
+        .into_iter()
+        .find(|(i, ty)| ty == b"Exif" && descriptions.contains(i))?;
+    let loc = find_location(body(b"iloc")?, Some(item), label).ok()??;
+    let total = loc
+        .extents
+        .iter()
+        .try_fold(0u64, |sum, &(_, size)| sum.checked_add(size))?;
+    if total > MAX_META_BYTES {
+        return None;
+    }
+    let mut bytes = read_item(loc, body(b"idat"), &mut file, len, MAX_META_BYTES, label).ok()??;
+    // Our writer stores TIFF directly. HEIF also allows a four-byte
+    // big-endian offset to TIFF, relative to the end of that field.
+    if !matches!(bytes.get(..4)?, b"II*\0" | b"MM\0*") {
+        let offset = u32::from_be_bytes(bytes[..4].try_into().ok()?) as usize;
+        let start = offset.checked_add(4)?;
+        bytes.get(start..)?;
+        bytes.drain(..start);
+    }
+    Some(bytes)
 }
 
 fn inspect_meta(meta: &[u8], label: &str) -> Result<Transforms, AppError> {
@@ -1089,18 +1152,37 @@ fn read_grid_tiles<R: Read + Seek>(
     let Some(loc) = find_location(iloc_body, Some(primary_id), label)? else {
         return Ok(None);
     };
+    let Some(grid_bytes) = read_item(loc, idat_body, reader, file_len, 4, label)? else {
+        return Ok(None);
+    };
+    if grid_bytes.len() >= 4 {
+        let rows = u64::from(grid_bytes[2]) + 1;
+        let cols = u64::from(grid_bytes[3]) + 1;
+        return Ok(Some(rows * cols));
+    }
+    Ok(None)
+}
+
+fn read_item<R: Read + Seek>(
+    loc: ItemLocation,
+    idat_body: Option<&[u8]>,
+    reader: &mut R,
+    file_len: u64,
+    limit: u64,
+    label: &str,
+) -> Result<Option<Vec<u8>>, AppError> {
     if loc.data_ref_index != 0 {
         return Ok(None);
     }
-    let mut grid_bytes = Vec::new();
+    let mut bytes = Vec::new();
     for (extent_offset, extent_length) in loc.extents {
-        if grid_bytes.len() >= 4 {
+        if bytes.len() as u64 >= limit {
             break;
         }
         if extent_length == 0 {
             continue;
         }
-        let to_read = extent_length.min((4 - grid_bytes.len()) as u64) as usize;
+        let to_read = extent_length.min(limit - bytes.len() as u64) as usize;
         let offset = loc
             .base_offset
             .checked_add(extent_offset)
@@ -1119,7 +1201,7 @@ fn read_grid_tiles<R: Read + Seek>(
             reader
                 .read_exact(&mut buf)
                 .map_err(|e| io_error(label, e))?;
-            grid_bytes.extend_from_slice(&buf);
+            bytes.extend_from_slice(&buf);
         } else {
             let Some(idat) = idat_body else {
                 return Err(malformed(
@@ -1135,15 +1217,10 @@ fn read_grid_tiles<R: Read + Seek>(
                         .and_then(|end| idat.get(start..end))
                 })
                 .ok_or_else(|| malformed(label, "item location points past end of `idat`"))?;
-            grid_bytes.extend_from_slice(slice);
+            bytes.extend_from_slice(slice);
         }
     }
-    if grid_bytes.len() >= 4 {
-        let rows = u64::from(grid_bytes[2]) + 1;
-        let cols = u64::from(grid_bytes[3]) + 1;
-        return Ok(Some(rows * cols));
-    }
-    Ok(None)
+    Ok(Some(bytes))
 }
 
 #[cfg(test)]

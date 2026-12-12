@@ -11,6 +11,7 @@ use std::path::Path;
 pub fn source_exif(path: &Path) -> Option<Vec<u8>> {
     use image::ImageFormat;
     let tiff = match formats::sniff_file(path)?.descriptor.id {
+        "avif" => formats::isobmff::avif_exif(path),
         "jpg" => formats::raster::exif(path, ImageFormat::Jpeg),
         "png" => formats::raster::exif(path, ImageFormat::Png),
         "webp" => formats::raster::exif(path, ImageFormat::WebP),

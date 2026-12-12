@@ -1685,6 +1685,30 @@ mod tests {
     }
 
     #[test]
+    fn avif_round_trip_keeps_photo_exif() {
+        let input = jpg_with_photo_exif();
+        let dir = tempfile::tempdir().unwrap();
+        let avif = dir.path().join("photo.avif");
+        let png = dir.path().join("photo.png");
+        for (from, to, format) in [(input.path(), &avif, "avif"), (avif.as_path(), &png, "png")] {
+            execute_image_conversion(&make_request(
+                from.to_str().unwrap(),
+                to.to_str().unwrap(),
+                format,
+                90,
+                true,
+            ))
+            .unwrap();
+        }
+        let exif = crate::handlers::image::exif::source_exif(&png).expect("photo EXIF");
+        assert_eq!(&exif[38..58], b"2024:05:01 12:34:56\0");
+        assert_eq!(
+            image::metadata::Orientation::from_exif_chunk(&exif),
+            Some(image::metadata::Orientation::NoTransforms)
+        );
+    }
+
+    #[test]
     fn photo_exif_is_carried_with_orientation_reset() {
         let input = jpg_with_photo_exif();
         let dir = tempfile::tempdir().unwrap();
