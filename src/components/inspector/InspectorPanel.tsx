@@ -166,7 +166,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div className="flex flex-col">
             <div className="px-4 pb-4">
               <div className="relative grid aspect-[4/3] w-full place-items-center overflow-hidden rounded-card bg-subtle">
-                {previewPath && !thumbnail ? (
+                {previewPath && thumbnail === undefined ? (
                   <div className="h-full w-full animate-pulse bg-surface-2" />
                 ) : thumbnail ? (
                   <img src={thumbnail} className="h-full w-full object-contain" alt={t("inspector.preview")} />

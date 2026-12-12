@@ -140,26 +140,24 @@ export async function requestThumbnail(path: string): Promise<string> {
  *   requested by multiple visible components simultaneously, only one
  *   backend call is made.
  *
- * @param src - Local filesystem path, or undefined to skip.
+ * @returns A URL for this path, undefined while waiting or skipped, null on failure.
  */
-export function useThumbnail(src: string | undefined): string | undefined {
-  const [url, setUrl] = useState<string | undefined>(() => {
-    if (!src) return undefined;
-    return getCachedThumbnail(src);
-  });
+export function useThumbnail(src: string | undefined): string | null | undefined {
+  const [preview, setPreview] = useState<{ src: string; url: string | null }>();
 
   useEffect(() => {
     if (!src) {
-      setUrl(undefined);
+      setPreview(undefined);
       return;
     }
 
     // Synchronous cache hit — no delay needed
     const cached = getCachedThumbnail(src);
     if (cached) {
-      setUrl(cached);
+      setPreview({ src, url: cached });
       return;
     }
+    setPreview(undefined);
 
     // Mount-settle delay: wait before sending the IPC request.
     // If the component unmounts during this window (e.g. fast scroll),
@@ -169,10 +167,10 @@ export function useThumbnail(src: string | undefined): string | undefined {
       if (stale) return;
       requestThumbnail(src)
         .then((thumbUrl) => {
-          if (!stale) setUrl(thumbUrl);
+          if (!stale) setPreview({ src, url: thumbUrl });
         })
         .catch(() => {
-          // Backend failure — leave url undefined so UI shows fallback
+          if (!stale) setPreview({ src, url: null });
         });
     }, SETTLE_DELAY_MS);
 
@@ -182,5 +180,7 @@ export function useThumbnail(src: string | undefined): string | undefined {
     };
   }, [src]);
 
-  return url;
+  // The first render for a new selection precedes its effect.
+  if (!src) return undefined;
+  return preview?.src === src ? preview.url : getCachedThumbnail(src);
 }
