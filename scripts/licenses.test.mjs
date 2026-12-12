@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { extraNoticeFiles, extraNotices, noTextBody, repoNotices, reviewedNoText, texts, unreviewedNoText } from "./licenses.mjs";
+import { npmPackages, extraNoticeFiles, extraNotices, noTextBody, repoNotices, reviewedNoText, texts, unreviewedNoText } from "./licenses.mjs";
 
 function fakeCrate(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zc-lic-"));
@@ -15,6 +15,21 @@ function fakeCrate(files) {
   }
   return dir;
 }
+
+test("runtime inventory reports missing required packages and includes installed optional ones", (t) => {
+  const dir = fakeCrate({
+    "package.json": JSON.stringify({ dependencies: { direct: "*", missing: "*" }, optionalDependencies: { extra: "*" } }),
+    "node_modules/direct/package.json": JSON.stringify({ name: "direct", dependencies: { nested: "*" }, optionalDependencies: { absent: "*" } }),
+    "node_modules/extra/package.json": JSON.stringify({ name: "extra" }),
+  });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const errors = [];
+  const packages = npmPackages(errors, dir);
+  assert.equal(errors.length, 2);
+  assert.match(errors.join(" "), /\bnested\b/);
+  assert.match(errors.join(" "), /\bmissing\b/);
+  assert.deepEqual(packages.map((p) => p.name).sort(), ["direct", "extra"]);
+});
 
 test("libwebp-sys is listed with its bundled notice and patent grant", () => {
   assert.deepEqual(extraNotices["libwebp-sys"]["0.14.4"], ["vendor/COPYING", "vendor/PATENTS"]);

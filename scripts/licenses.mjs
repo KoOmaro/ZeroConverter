@@ -147,10 +147,16 @@ export function rustPackages(errors = []) {
     });
 }
 
-function npmPackages() {
+export function npmPackages(errors = [], root = process.cwd()) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const found = new Map();
-  const visit = (name, from) => {
+  const visitDependencies = (manifest, dir) => {
+    const optional = manifest.optionalDependencies ?? {};
+    for (const dep of Object.keys({ ...manifest.dependencies, ...optional })) {
+      visit(dep, dir, Object.hasOwn(optional, dep));
+    }
+  };
+  const visit = (name, from, optional) => {
     // Node's lookup: the nearest node_modules up from the requiring package.
     let dir = from;
     let pdir;
@@ -161,7 +167,10 @@ function npmPackages() {
         break;
       }
       const up = path.dirname(dir);
-      if (up === dir || !up.startsWith(root)) return;
+      if (dir === root || up === dir) {
+        if (!optional) errors.push(`Required npm package ${name} is missing. Run npm ci.`);
+        return;
+      }
       dir = up;
     }
     if (found.has(pdir)) return;
@@ -169,9 +178,9 @@ function npmPackages() {
     const license = typeof p.license === "string" ? p.license : p.license?.type ?? "(see license text)";
     const url = typeof p.repository === "string" ? p.repository : p.repository?.url ?? "";
     found.set(pdir, { name: p.name, version: p.version, license, url, texts: texts(pdir) });
-    for (const dep of Object.keys(p.dependencies ?? {})) visit(dep, pdir);
+    visitDependencies(p, pdir);
   };
-  for (const dep of Object.keys(pkg.dependencies ?? {})) visit(dep, root);
+  visitDependencies(pkg, root);
   return [...found.values()];
 }
 
@@ -179,7 +188,7 @@ function main() {
   const noticeErrors = [];
   const packages = [
     ...rustPackages(noticeErrors).map((p) => ({ ...p, kind: "Rust crate" })),
-    ...npmPackages().map((p) => ({ ...p, kind: "npm package" })),
+    ...npmPackages(noticeErrors).map((p) => ({ ...p, kind: "npm package" })),
   ].sort((a, b) => `${a.kind}${a.name}${a.version}`.localeCompare(`${b.kind}${b.name}${b.version}`));
 
   // An expression is fine when at least one OR-alternative is shippable.
