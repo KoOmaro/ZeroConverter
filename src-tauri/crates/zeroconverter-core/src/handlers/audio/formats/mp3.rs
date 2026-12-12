@@ -8,7 +8,7 @@ use crate::conversion::types::FormatDescriptor;
 use crate::handlers::audio::execute::{success_result, write_atomically};
 use crate::handlers::audio::shape::{self, AudioOptions};
 #[cfg(feature = "mp3")]
-use mp3lame_encoder::{Builder, FlushNoGap, InterleavedPcm, MonoPcm};
+use mp3lame_encoder::{Builder, FlushGap, InterleavedPcm, MonoPcm};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -92,8 +92,11 @@ pub fn encode(
                 .map_err(|e| AppError::Io(e.to_string()))
         })?;
         let mut final_buffer = Vec::<u8>::with_capacity(7200);
+        // The end of a standalone file: the last frame is padded and written.
+        // (`FlushNoGap` is for a stream that continues in another file, and
+        // left a short clip silent.)
         let len = encoder
-            .flush::<FlushNoGap>(final_buffer.spare_capacity_mut())
+            .flush::<FlushGap>(final_buffer.spare_capacity_mut())
             .map_err(|e| AppError::Execute(format!("MP3 flush: {e:?}")))?;
         // Safe per mp3lame_encoder's result contract, as in the previous path.
         unsafe { final_buffer.set_len(len) };
@@ -161,6 +164,34 @@ mod tests {
             panic!("MP3 bitrate is a number")
         };
         assert_eq!(mp3_bitrate(max as u32).1, 320);
+    }
+
+    /// A 10 ms tone came out as one frame of silence.
+    #[test]
+    fn a_short_sound_is_audible_after_encoding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let wav = dir.path().join("click.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&wav, spec).expect("wav");
+        for i in 0..441 {
+            let v = (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 16_000.0;
+            writer.write_sample(v as i16).expect("sample");
+        }
+        writer.finalize().expect("finalize");
+        let out = dir.path().join("click.mp3");
+        encode(&wav, &out, &AudioOptions::default()).expect("encode");
+        let mut peak = 0f32;
+        crate::handlers::audio::pcm::stream_pcm(&out, |samples, _| {
+            peak = samples.iter().fold(peak, |m, s| m.max(s.abs()));
+            Ok(())
+        })
+        .expect("decode");
+        assert!(peak > 0.1, "peak {peak}");
     }
 
     #[test]
