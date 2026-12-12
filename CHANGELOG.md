@@ -36,6 +36,7 @@
 - Opening ZeroConverter no longer resets conversion preferences or watched folders when settings cannot be read.
 - Watched folders now pick up edits made just after ZeroConverter saved a file or restored its original name.
 - Watched folders now notice replacement files with the same size and date when the drive supplies a different file ID.
+- Watched folders now save their history in batches to reduce disk activity during large imports.
 
 ## 0.2.4
 

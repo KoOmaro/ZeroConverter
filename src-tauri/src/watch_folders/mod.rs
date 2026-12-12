@@ -39,6 +39,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 
+const HISTORY_BATCH: usize = 128;
+const HISTORY_DELAY: Duration = Duration::from_millis(500);
 const MAX_QUEUED_WATCH_JOBS: usize = 2_000;
 /// A file that settles while the conversion queue is full waits this long in
 /// the settle list and is looked at again (never dropped).
@@ -1423,9 +1425,7 @@ impl WatchFolders {
             return false;
         };
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        let mut any = false;
         for e in entries.into_iter().filter(|e| !e.is_dir) {
-            any = true;
             store.record_existing(
                 rule_id,
                 e.name.to_lowercase(),
@@ -1434,9 +1434,6 @@ impl WatchFolders {
                 e.size,
                 e.mtime,
             );
-        }
-        if !any {
-            return true;
         }
         self.state_file_path()
             .is_some_and(|sf| store.try_save(&sf).is_ok())
@@ -1546,6 +1543,10 @@ impl WatchFolders {
             }
         }
 
+        if !global_on || rules.iter().any(|rule| !rule.enabled) {
+            self.flush_history();
+        }
+
         // Sync badges AFTER releasing `self.live` so icon rendering and shell
         // notifications never block IPC status reads or watcher heartbeats.
         if let Some(ref icons) = icon_dir {
@@ -1606,6 +1607,9 @@ impl WatchFolders {
             let _ = tx.send(RawWatchMsg::DropRule {
                 rule_id: rule_id.to_string(),
             });
+        }
+        if !watching {
+            self.flush_history();
         }
         if auto_paused_name.is_some() {
             let _ = self.persist_rules(app);
@@ -1676,9 +1680,7 @@ impl WatchFolders {
                 Seen::Same => return,
                 Seen::Renamed { from } => {
                     if store.rename(&rule.id, &from, file_key) {
-                        if let Some(sf) = self.state_file_path() {
-                            store.save(&sf);
-                        }
+                        self.history_changed(&mut store);
                     }
                     return;
                 }
@@ -2170,18 +2172,65 @@ impl WatchFolders {
         Ok(Some((final_path, recycled)))
     }
 
-    fn record_stamp(&self, rule_id: &str, file_key: String, stamp: SourceStamp, kind: StampKind) {
+    // One timer across all rules. A busy folder cannot push the deadline
+    // back or start a second batch before the first is saved.
+    fn history_changed(self: &Arc<Self>, store: &mut WatchStateStore) {
+        if store.unreadable {
+            return;
+        }
+        store.pending_results += 1;
+        if store.pending_results >= HISTORY_BATCH
+            || self.quitting.load(Ordering::SeqCst)
+            || !self.enabled.load(Ordering::Relaxed)
+        {
+            self.save_pending(store);
+        }
+        if store.pending_results == 0 || store.flush_scheduled {
+            return;
+        }
+        store.flush_scheduled = true;
+        let weak = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(HISTORY_DELAY).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(wf) = weak.upgrade() {
+                    let mut store = wf.store.lock().unwrap_or_else(|e| e.into_inner());
+                    store.flush_scheduled = false;
+                    wf.save_pending(&mut store);
+                }
+            })
+            .await;
+        });
+    }
+
+    fn save_pending(&self, store: &mut WatchStateStore) {
+        if store.pending_results != 0 {
+            if let Some(sf) = self.state_file_path() {
+                store.save(&sf);
+            }
+        }
+    }
+
+    fn flush_history(&self) {
+        self.save_pending(&mut self.store.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    fn record_stamp(
+        self: &Arc<Self>,
+        rule_id: &str,
+        file_key: String,
+        stamp: SourceStamp,
+        kind: StampKind,
+    ) {
         let folder = self.rule_folder(rule_id);
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         store.record(rule_id, file_key, stamp, kind);
         Self::prune_if_big(&mut store, rule_id, folder.as_deref());
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
-        }
+        self.history_changed(&mut store);
     }
 
     /// Records files as converted (a kept input and its output) in one save.
-    fn record_converted(&self, rule_id: &str, files: Vec<(String, SourceStamp)>) {
+    fn record_converted(self: &Arc<Self>, rule_id: &str, files: Vec<(String, SourceStamp)>) {
         if files.is_empty() {
             return;
         }
@@ -2191,12 +2240,10 @@ impl WatchFolders {
             store.record(rule_id, file_key, stamp, StampKind::Converted);
         }
         Self::prune_if_big(&mut store, rule_id, folder.as_deref());
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
-        }
+        self.history_changed(&mut store);
     }
 
-    fn record_needs_ffmpeg(&self, rule_id: &str, file_key: String, stamp: SourceStamp) {
+    fn record_needs_ffmpeg(self: &Arc<Self>, rule_id: &str, file_key: String, stamp: SourceStamp) {
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         store.insert(
             rule_id,
@@ -2208,9 +2255,7 @@ impl WatchFolders {
                 needs_ffmpeg: true,
             },
         );
-        if let Some(sf) = self.state_file_path() {
-            store.save(&sf);
-        }
+        self.history_changed(&mut store);
     }
 
     fn rule_folder(&self, rule_id: &str) -> Option<PathBuf> {
@@ -2370,6 +2415,7 @@ impl WatchFolders {
             }
             std::thread::sleep(Duration::from_millis(40));
         }
+        self.flush_history();
     }
 
     pub fn resume(self: &Arc<Self>, app: Option<&AppHandle>) {
@@ -2950,8 +2996,10 @@ mod tests {
         let png = folder.join("old.png");
         write_tiny_png(&png, [10, 20, 30, 255]);
 
-        wf.baseline_existing_files("r-base", &folder);
+        assert!(wf.baseline_existing_files("r-base", &folder));
         let live_stamp = safe_source_stamp(&png).unwrap();
+        assert!(WatchStateStore::load(&wf.state_file_path().unwrap())
+            .matches("r-base", "old.png", live_stamp));
         assert!(
             wf.store
                 .lock()
@@ -3682,6 +3730,41 @@ mod tests {
         wf.remove_rule_with(&added.id, || Ok(())).unwrap();
         assert!(wf.upsert_rule_with(late, false, || Ok(())).is_err());
         assert!(wf.rules.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_saves_bounded_bursts_and_flushes_on_pause_and_quit() {
+        let (wf, _data) = quiet_harness();
+        let dir = tempfile::tempdir().unwrap();
+        recycling_rule(&wf, "r", dir.path());
+        let stamp = SourceStamp {
+            vol: 1,
+            index: 2,
+            size: 3,
+            mtime: 4,
+            sample_hash: 5,
+        };
+        let path = wf.state_file_path().unwrap();
+        for i in 0..HISTORY_BATCH - 1 {
+            wf.record_stamp("r", format!("{i}.png"), stamp, StampKind::Failed);
+        }
+        assert!(!path.exists());
+        wf.record_converted("r", vec![("a.png".into(), stamp), ("a.webp".into(), stamp)]);
+        let saved = WatchStateStore::load(&path);
+        assert_eq!(saved.len("r"), HISTORY_BATCH + 1);
+        assert!(saved.matches("r", "a.png", stamp) && saved.matches("r", "a.webp", stamp));
+        wf.record_stamp("r", "quiet".into(), stamp, StampKind::Failed);
+        wait_until("quiet history flush", || {
+            WatchStateStore::load(&path).matches("r", "quiet", stamp)
+        });
+        wf.record_needs_ffmpeg("r", "clip.mov".into(), stamp);
+        wf.enabled.store(false, Ordering::Relaxed);
+        wf.reconcile_watchers_and_badges(None);
+        assert!(WatchStateStore::load(&path).waits_for_ffmpeg("r", "clip.mov"));
+        wf.enabled.store(true, Ordering::Relaxed);
+        wf.record_stamp("r", "last".into(), stamp, StampKind::Failed);
+        wf.shut_down(Duration::ZERO);
+        assert!(WatchStateStore::load(&path).matches("r", "last", stamp));
     }
 
     /// The output of a conversion is recorded with its result, so it is

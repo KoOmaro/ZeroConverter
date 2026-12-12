@@ -137,6 +137,12 @@ pub struct WatchStateStore {
     /// saved over (that would turn its records into an empty history).
     #[serde(skip)]
     pub unreadable: bool,
+    /// Settled results since the last successful save. A kept source and
+    /// its output count as one result.
+    #[serde(skip)]
+    pub(super) pending_results: usize,
+    #[serde(skip)]
+    pub(super) flush_scheduled: bool,
 }
 
 /// Reads of a history file that is there but locked (an antivirus scan, a
@@ -174,11 +180,11 @@ impl WatchStateStore {
         }
     }
 
-    pub fn save(&self, state_file: &Path) {
+    pub fn save(&mut self, state_file: &Path) {
         let _ = self.try_save(state_file);
     }
 
-    pub fn try_save(&self, state_file: &Path) -> Result<(), String> {
+    pub fn try_save(&mut self, state_file: &Path) -> Result<(), String> {
         if self.unreadable {
             return Err(
                 "The auto-convert history could not be read, so it is not saved over.".into(),
@@ -188,7 +194,9 @@ impl WatchStateStore {
             let _ = std::fs::create_dir_all(parent);
         }
         zero_fs::save_json_atomic(state_file, self, zero_fs::SyncPolicy::Disposable)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.pending_results = 0;
+        Ok(())
     }
 
     pub fn matches(&self, rule_id: &str, file_key: &str, stamp: SourceStamp) -> bool {
@@ -594,7 +602,7 @@ mod tests {
         let on_disk = std::fs::read(&state_file).unwrap();
         let locked = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
 
-        let unreadable = WatchStateStore::load_with(locked);
+        let mut unreadable = WatchStateStore::load_with(locked);
         assert!(unreadable.unreadable && unreadable.rules.is_empty());
         assert!(unreadable.try_save(&state_file).is_err());
         unreadable.save(&state_file);
