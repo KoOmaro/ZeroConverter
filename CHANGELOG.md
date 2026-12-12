@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Files with long names now save correctly in deep Windows folders.
+
 ## 0.2.4
 
 ### Added
