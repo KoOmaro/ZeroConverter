@@ -31,12 +31,10 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Frontend
-        run: |
-          npm ci
-          npm run build
-          npm run check:frontend-boundaries
-          npm run test:ui
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check:frontend-boundaries
+      - run: npm run test:ui
 
       - name: Third-party licenses (no GPL or AGPL)
         run: node scripts/licenses.mjs --check
