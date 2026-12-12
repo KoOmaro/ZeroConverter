@@ -3,7 +3,6 @@ import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { quickJob, type QuickJobInfo } from "../../application/renameConvert";
 import { draftKey, liveDrafts, missingRequiredSpecs, quickRequest, withValue, type DraftError, type OptionValues } from "../../application/outputOptions.mjs";
-import { loadQuickState } from "../../application/quickState.mjs";
 import { OptionFields } from "../options/OptionFields";
 
 interface QuickConvertProps {
@@ -12,7 +11,7 @@ interface QuickConvertProps {
 
 /**
  * The small window a `+` rename opens (`photo.webp+`): the options the engine
- * marks `quick` for this target, starting from the main window's choices,
+ * marks `quick` for this target, starting from the last confirmed choices,
  * plus the longest side for formats that can be resized. Enter converts, Esc
  * cancels.
  */
@@ -20,6 +19,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
   const { t } = useTranslation();
   // Nothing is shown or sent until the job and the saved values are both in.
   const [status, setStatus] = useState<"loading" | "ready" | "gone">("loading");
+  const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<QuickJobInfo | null>(null);
   const [values, setValues] = useState<OptionValues>({});
   const [maxSide, setMaxSide] = useState<string>("");
@@ -34,7 +34,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
   useEffect(() => {
     let cancelled = false;
     setStatus("loading");
-    loadQuickState(quickJob.info(id), quickJob.savedValues()).then((state) => {
+    quickJob.load(id).then((state) => {
       if (cancelled) return;
       setInfo(state.info);
       setValues(state.values);
@@ -67,11 +67,14 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
   }, [ready, values]);
 
   const confirm = () => {
-    if (!request?.ok || !canConvert) return;
-    quickJob.confirm(id, request.options).catch(() => {});
+    if (busy || !info || !request?.ok || !canConvert) return;
+    setBusy(true);
+    quickJob.confirm(id, info, request.options).catch(() => setBusy(false));
   };
   const cancel = () => {
-    quickJob.cancel(id).catch(() => {});
+    if (busy) return;
+    setBusy(true);
+    quickJob.cancel(id).catch(() => setBusy(false));
   };
 
   useEffect(() => {
@@ -116,6 +119,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
         <button
           type="button"
           onClick={cancel}
+          disabled={busy}
           aria-label={t("quick.cancel")}
           title={t("quick.cancel")}
           className="grid h-8 w-8 place-items-center rounded-control text-text-secondary transition-colors duration-150 hover:bg-surface-2 hover:text-text-primary"
@@ -148,6 +152,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
         {ready && specs.length > 0 && (
           <OptionFields
             idPrefix="quick"
+            disabled={busy}
             specs={specs}
             values={values}
             family={info.family}
@@ -169,9 +174,20 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
 
         {ready && resizable && (
           <div className="space-y-1.5">
-            <label htmlFor="quick-size" className="type-control-label text-text-secondary">{t("quick.longestSide")}</label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="quick-size" className="type-control-label text-text-secondary">{t("quick.longestSide")}</label>
+              <button
+                type="button"
+                disabled={busy || (!maxSide && !maxSideBad)}
+                onClick={() => { setMaxSide(""); setMaxSideBad(false); }}
+                className="text-[12px] text-accent-strong hover:underline disabled:invisible"
+              >
+                {t("quick.original")}
+              </button>
+            </div>
             <input
               id="quick-size"
+              disabled={busy}
               type="number"
               inputMode="numeric"
               autoComplete="off"
@@ -202,6 +218,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
         <button
           type="button"
           onClick={cancel}
+          disabled={busy}
           className="h-8 rounded-control px-3 text-[13px] text-text-secondary transition-colors duration-150 hover:bg-surface-2 hover:text-text-primary"
         >
           {t("quick.cancel")}
@@ -209,7 +226,7 @@ export const QuickConvert: React.FC<QuickConvertProps> = ({ id }) => {
         <button
           type="button"
           onClick={confirm}
-          disabled={!canConvert}
+          disabled={busy || !canConvert}
           className="h-8 rounded-control bg-accent px-4 text-[13px] font-medium text-on-accent transition-colors duration-150 hover:bg-accent-hover disabled:opacity-40"
         >
           {t("quick.convert")}

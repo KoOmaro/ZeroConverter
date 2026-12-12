@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- For files up to 100 MB, the `+` window remembers your last choices for each output format separately for images, audio and video. Choose **Original** to clear the size limit. (#6)
+
 ### Fixed
 
 - In a batch, a later file can no longer replace the original of an earlier file, for example `photo.svg` overwriting `photo.png` after `photo.png` was converted.
