@@ -58,7 +58,7 @@ const ManifestCardInner: React.FC<ManifestCardProps> = ({
             loading="lazy"
             decoding="async"
           />
-        ) : (file.kind === 'image' && !isError) ? (
+        ) : (file.kind === 'image' && !isError && thumbnail === undefined) ? (
           // Thumbnail is generating — show subtle shimmer placeholder
           <div className="h-full w-full animate-pulse bg-surface-2" />
         ) : (

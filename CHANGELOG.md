@@ -30,6 +30,10 @@
 - Converting an AVIF photo now keeps its camera details, date and location in formats that support EXIF.
 - KTX2 textures made from sRGB-tagged PNGs keep the right brightness and transparency.
 - Large HEIC photos now wait for available memory, and cached previews open without reloading the whole photo.
+- Files that fail the first read now show an error and are skipped when you convert the batch.
+- Selecting another photo no longer leaves the previous preview on screen if the new one is slow to load or unavailable.
+- Desktop notifications now count only the current batch and no longer report cancelled batches as successful.
+- Opening ZeroConverter no longer resets conversion preferences or watched folders when settings cannot be read.
 
 ## 0.2.4
 
