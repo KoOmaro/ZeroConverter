@@ -1,4 +1,4 @@
-// Narrow, lossless KTX2 profile: 2D single-mip RGBA8_UNORM, not Basis/UASTC.
+// Narrow, linear KTX2 profile: 2D single-mip RGBA8_UNORM, not Basis/UASTC.
 // KTX2 has many more capabilities; unsupported texture kinds fail closed.
 use super::ImageFormatModule;
 use crate::app_error::AppError;
@@ -212,6 +212,36 @@ fn write_u64(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }
 
+/// Untagged PNGs can contain linear data such as normal maps. The image
+/// decoder defaults both tagged and untagged inputs to sRGB, so check for
+/// the explicit color declaration before converting to linear RGBA8.
+pub(crate) fn linearize_tagged_png(path: &Path, img: &mut DynamicImage) -> Result<(), AppError> {
+    use std::io::{BufReader, Seek, SeekFrom};
+    let io = |e: std::io::Error| AppError::Io(e.to_string());
+    let mut file = BufReader::new(std::fs::File::open(path).map_err(io)?);
+    file.seek(SeekFrom::Start(8)).map_err(io)?;
+    let mut header = [0; 8];
+    loop {
+        file.read_exact(&mut header).map_err(io)?;
+        let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        match &header[4..] {
+            b"IDAT" | b"IEND" => return Ok(()),
+            b"sRGB" if len == 1 => break,
+            b"cICP" if len == 4 => {
+                let mut cicp = [0; 4];
+                file.read_exact(&mut cicp).map_err(io)?;
+                if cicp != [1, 13, 0, 1] {
+                    return Ok(());
+                }
+                break;
+            }
+            _ => file.seek_relative(i64::from(len) + 4).map_err(io)?,
+        }
+    }
+    img.apply_color_space(image::metadata::Cicp::SRGB_LINEAR, Default::default())
+        .map_err(|e| AppError::Execute(format!("Cannot convert sRGB to linear RGB: {e}")))
+}
+
 fn encode(img: &DynamicImage, _options: &ImageOptions) -> Result<Vec<u8>, AppError> {
     let (w, h) = (img.width(), img.height());
     let pixels = (w as u64)
@@ -278,6 +308,27 @@ mod tests {
             output_format: OutputFormat(fmt.into()),
             options: serde_json::to_value(ImageOptions::default()).expect("opts"),
         }
+    }
+
+    #[test]
+    fn tagged_png_becomes_linear_rgb_with_unchanged_alpha() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("gray.png");
+        let out = dir.path().join("gray.ktx2");
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 10, 255, 127]))
+            .save(&input)
+            .unwrap();
+        let mut bytes = std::fs::read(&input).unwrap();
+        // sRGB with perceptual rendering intent, immediately after IHDR.
+        bytes.splice(33..33, *b"\0\0\0\x01sRGB\0\xae\xce\x1c\xe9");
+        std::fs::write(&input, bytes).unwrap();
+        ImageConverterHandler
+            .execute(&req(&input, &out, "ktx2"))
+            .unwrap();
+        assert_eq!(
+            decode(&out).unwrap().to_rgba8().as_raw(),
+            &[55, 1, 255, 127]
+        );
     }
 
     #[test]

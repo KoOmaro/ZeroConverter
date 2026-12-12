@@ -9,6 +9,7 @@
 - Previews refresh after an image changes, even when its size and modified date stay the same.
 - SVG drawings open even when they start with a UTF-8 byte order mark or a character crosses the end of the header sample.
 - Converting an AVIF photo now keeps its camera details, date and location in formats that support EXIF.
+- KTX2 textures made from sRGB-tagged PNGs keep the right brightness and transparency.
 
 ## 0.2.4
 

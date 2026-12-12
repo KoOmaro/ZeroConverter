@@ -224,7 +224,8 @@ pub fn execute_image_conversion_with(
     }
 
     // SVG by content, as validate probed it: a PNG named `.svg` is a PNG.
-    let is_svg = super::probe::probe_image(input_path)?.0 == "svg";
+    let input_format = super::probe::probe_image(input_path)?.0;
+    let is_svg = input_format == "svg";
 
     // Load image: SVG uses the dedicated rasterizer, raster uses the standard path
     let mut img = if is_svg {
@@ -264,6 +265,10 @@ pub fn execute_image_conversion_with(
         let mut white_bg = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
         image::imageops::overlay(&mut white_bg, &rgba, 0, 0);
         img = image::DynamicImage::ImageRgba8(white_bg);
+    }
+
+    if target == "ktx2" && input_format == "png" {
+        super::formats::ktx2::linearize_tagged_png(input_path, &mut img)?;
     }
 
     // Every writable format is a module: it encodes to bytes, the write is shared.
