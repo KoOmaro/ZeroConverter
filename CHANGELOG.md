@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- In a batch, a later file can no longer replace the original of an earlier file, for example `photo.svg` overwriting `photo.png` after `photo.png` was converted.
+- The original is no longer sent to the Recycle Bin when it was saved again during conversion, or was open in another program when the job started; it stays, and the result says why.
+- Very short sounds (a few milliseconds) no longer turn into silent MP3 files.
+- Changing the sample rate to a close value (44,100 to 44,101 Hz) no longer drops up to half of the recording or produces an empty file.
+- A cut-off WAV, FLAC or AIFF file is now refused even when it has the wrong extension, and a picture named like an audio or video file is refused instead of being passed on.
+- A video conversion that ends with an empty or unreadable file now fails instead of replacing an existing output.
+- Animated PNG files are refused for still-image targets instead of silently keeping only the first frame.
+- A damaged JPEG is no longer copied into a PDF that cannot show it; the conversion now fails with the decoder's error.
+
 ## 0.2.4
 
 ### Added
