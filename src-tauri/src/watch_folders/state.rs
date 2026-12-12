@@ -113,21 +113,70 @@ pub struct WatchStateStore {
     /// was out of reach): done when their watch starts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline_pending: Vec<String>,
+    /// The history was lost (missing or unreadable at start while rules
+    /// exist): the pending baselines take every file already in the folder
+    /// as handled, not just the formats read since 0.2.3.
+    #[serde(skip_serializing_if = "is_false")]
+    pub baseline_everything: bool,
+    /// There was no history file at start.
+    #[serde(skip)]
+    pub missing: bool,
+    /// The history file is there but could not be read or parsed: it is never
+    /// saved over (that would turn its records into an empty history).
+    #[serde(skip)]
+    pub unreadable: bool,
 }
+
+/// Reads of a history file that is there but locked (an antivirus scan, a
+/// backup tool), and the wait between them.
+const LOAD_TRIES: u32 = 5;
+const LOAD_RETRY_WAIT: Duration = Duration::from_millis(100);
 
 impl WatchStateStore {
     pub fn load(state_file: &Path) -> Self {
-        std::fs::read(state_file)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        Self::load_with(|| std::fs::read(state_file))
+    }
+
+    fn load_with(read: impl Fn() -> std::io::Result<Vec<u8>>) -> Self {
+        for attempt in 1..=LOAD_TRIES {
+            match read() {
+                Ok(bytes) => {
+                    return serde_json::from_slice(&bytes).unwrap_or_else(|_| Self {
+                        unreadable: true,
+                        ..Self::default()
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Self {
+                        missing: true,
+                        ..Self::default()
+                    }
+                }
+                Err(_) if attempt < LOAD_TRIES => std::thread::sleep(LOAD_RETRY_WAIT),
+                Err(_) => {}
+            }
+        }
+        Self {
+            unreadable: true,
+            ..Self::default()
+        }
     }
 
     pub fn save(&self, state_file: &Path) {
+        let _ = self.try_save(state_file);
+    }
+
+    pub fn try_save(&self, state_file: &Path) -> Result<(), String> {
+        if self.unreadable {
+            return Err(
+                "The auto-convert history could not be read, so it is not saved over.".into(),
+            );
+        }
         if let Some(parent) = state_file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = zero_fs::save_json_atomic(state_file, self, zero_fs::SyncPolicy::Disposable);
+        zero_fs::save_json_atomic(state_file, self, zero_fs::SyncPolicy::Disposable)
+            .map_err(|e| e.to_string())
     }
 
     pub fn matches(&self, rule_id: &str, file_key: &str, stamp: SourceStamp) -> bool {
@@ -288,8 +337,8 @@ impl WatchStateStore {
     }
 
     /// Clears `Failed` and `SkippedLarge` stamps for `rule_id` while keeping
-    /// `Converted` stamps so kept originals do not duplicate on option edits
-    /// or manual rescans.
+    /// `Converted` stamps so kept originals do not duplicate on manual
+    /// rescans ("Convert existing files now").
     pub fn clear_non_converted(&mut self, rule_id: &str) -> bool {
         let Some(map) = self.rules.get_mut(rule_id) else {
             return false;
@@ -527,6 +576,49 @@ pub fn file_index_id(_path: &Path) -> Option<(u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A history file that is locked or broken loads as an empty history
+    /// that refuses to be saved, so its records are never replaced by
+    /// nothing; a lock that passes is waited out.
+    #[test]
+    fn a_locked_history_is_retried_and_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_file = dir.path().join("watch-state.json");
+        let stamp = SourceStamp {
+            vol: 1,
+            index: 2,
+            size: 3,
+            mtime: 4,
+            sample_hash: 5,
+        };
+        let mut store = WatchStateStore::default();
+        store.record("r", "old.png".into(), stamp, StampKind::Converted);
+        store.save(&state_file);
+        let on_disk = std::fs::read(&state_file).unwrap();
+        let locked = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+
+        let unreadable = WatchStateStore::load_with(locked);
+        assert!(unreadable.unreadable && unreadable.rules.is_empty());
+        assert!(unreadable.try_save(&state_file).is_err());
+        unreadable.save(&state_file);
+        assert_eq!(std::fs::read(&state_file).unwrap(), on_disk);
+
+        let tries = std::cell::Cell::new(0);
+        let later = WatchStateStore::load_with(|| {
+            tries.set(tries.get() + 1);
+            if tries.get() < 3 {
+                locked()
+            } else {
+                std::fs::read(&state_file)
+            }
+        });
+        assert!(!later.unreadable);
+        assert!(later.matches("r", "old.png", stamp));
+
+        assert!(WatchStateStore::load_with(|| Ok(b"{broken".to_vec())).unreadable);
+        let none = WatchStateStore::load(&dir.path().join("none.json"));
+        assert!(none.missing && !none.unreadable);
+    }
 
     #[test]
     fn source_stamp_changes_when_bytes_change_and_persists_cleanly() {

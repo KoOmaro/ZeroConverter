@@ -35,6 +35,19 @@ export function useWatchFolders(active = true) {
   const [ffmpegAvailable, setFfmpegAvailable] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const statusGateRef = useRef(createLatestOnly());
+  // Saves and removals of one rule run in the order they were made, so a
+  // slow save can never land after that rule was removed.
+  const ruleOpsRef = useRef(new Map<string, Promise<unknown>>());
+  const inOrder = useCallback(<T>(id: string, op: () => Promise<T>): Promise<T> => {
+    const ops = ruleOpsRef.current;
+    const next = (ops.get(id) ?? Promise.resolve()).catch(() => {}).then(op);
+    ops.set(id, next);
+    const forget = () => {
+      if (ops.get(id) === next) ops.delete(id);
+    };
+    next.then(forget, forget);
+    return next;
+  }, []);
 
   const refresh = useCallback(() => {
     const token = statusGateRef.current.begin();
@@ -173,25 +186,25 @@ export function useWatchFolders(active = true) {
         prev.map((item) => (item.id === rule.id ? { ...item, ...rule } : item)),
       );
       try {
-        await watchFoldersGateway.saveRule(rule, convertExisting);
+        await inOrder(rule.id, () => watchFoldersGateway.saveRule(rule, convertExisting));
         setError(null);
         refresh();
       } catch (e) {
         onSaveError(e);
       }
     },
-    [onSaveError, refresh],
+    [inOrder, onSaveError, refresh],
   );
 
   const removeRule = useCallback(
     (id: string) => {
       setRules((prev) => prev.filter((r) => r.id !== id));
-      watchFoldersGateway.removeRule(id).then(() => {
+      inOrder(id, () => watchFoldersGateway.removeRule(id)).then(() => {
         setError(null);
         refresh();
       }, onSaveError);
     },
-    [onSaveError, refresh],
+    [inOrder, onSaveError, refresh],
   );
 
   const openFolder = useCallback(

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A watched folder no longer picks up a file from the folder above it when a new file's name starts with the Turkish letter İ, and such names no longer stop the folder's watch.
+- A file that cannot be read after a rename now keeps its new name instead of being renamed back, so another program's file is never given the old name.
+- If a renamed folder is replaced by another one while the app waits for Explorer, the app now leaves both alone instead of renaming or converting the wrong folder.
+- Moving or renaming a folder above a watched folder now only updates the watch; it no longer starts a rename conversion that the rename settings did not allow.
+- When the auto-convert history is locked or damaged at start, the app no longer saves an empty history over it, and the files already in watched folders are treated as handled instead of new. The same applies when the history file is missing.
+- Removing a watched folder or changing its settings when the settings file cannot be saved now keeps the folder and its history as they were and shows the error, instead of half applying the change.
+- A slow settings save can no longer bring back a watched folder you just removed, and adding a folder that is already in the list keeps its current choices instead of resetting them.
+- Changing a watched folder's quality or size options no longer makes it retry files it had skipped or could not convert; **Convert existing files now** still does.
+- A freshly converted file is now remembered right away, so quitting soon after a conversion no longer lets it be converted again on the next start.
+- Turning off or removing a folder badge no longer deletes a `desktop.ini` you edited after the badge was added.
+- Pressing Download and restart again while an update is already installing no longer lets a second install start.
+
 ## 0.2.4
 
 ### Added

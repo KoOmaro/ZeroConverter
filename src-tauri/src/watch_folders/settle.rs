@@ -794,6 +794,17 @@ fn poll_snapshot(entries: &[DirEntryMeta]) -> HashMap<String, (u64, u64, u32)> {
         .collect()
 }
 
+/// The file name in `full_rel` (a change-notice path, relative to the volume
+/// root) when the file lies directly in the folder `rel` (lower case), spelled
+/// as Windows sent it. Only the parent is compared in lower case: lower-casing
+/// can change a name's length (`İ` grows by a byte), so the name is never cut
+/// out of the original by the lower-case length.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn name_in_folder<'a>(full_rel: &'a str, rel: &str) -> Option<&'a str> {
+    let (parent, name) = full_rel.rsplit_once('\\')?;
+    (!name.is_empty() && parent.to_lowercase() == rel).then_some(name)
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -1163,7 +1174,6 @@ mod platform {
             return WatchEnd::CouldNotOpen;
         }
         let _close_event = HandleGuard(io_event);
-        let rel_prefix = format!("{rel}\\");
 
         let mut end = WatchEnd::CouldNotOpen;
         let mut buf = vec![0u32; buffer_bytes(false) / 4];
@@ -1260,12 +1270,8 @@ mod platform {
                 let lower = full_rel.to_lowercase();
                 match info.Action {
                     FILE_ACTION_ADDED | FILE_ACTION_RENAMED_NEW_NAME | FILE_ACTION_MODIFIED => {
-                        if let Some(rest) = lower.strip_prefix(&rel_prefix) {
-                            if !rest.is_empty() && !rest.contains('\\') {
-                                // Keep the name as Windows spelled it.
-                                let name = &full_rel[full_rel.len() - rest.len()..];
-                                ctx.arrival(name);
-                            }
+                        if let Some(name) = name_in_folder(&full_rel, rel) {
+                            ctx.arrival(name);
                         }
                     }
                     FILE_ACTION_REMOVED | FILE_ACTION_RENAMED_OLD_NAME => {
@@ -1384,6 +1390,24 @@ mod tests {
         }
         assert!(!is_ignored_name("photo.png"));
         assert!(!is_ignored_name("my.vacation.jpg"));
+    }
+
+    #[test]
+    fn a_dotted_capital_i_keeps_the_name_inside_the_watched_folder() {
+        // Lower-case `İ` is a byte longer; the name must still be the whole
+        // file name, not a slice that reaches into the folder path.
+        assert_eq!(
+            name_in_folder("Inbox\\İzmir.png", "inbox"),
+            Some("İzmir.png")
+        );
+        assert_eq!(
+            name_in_folder("İİİİİİİ\\İzmir.png", &"İİİİİİİ".to_lowercase()),
+            Some("İzmir.png")
+        );
+        assert_eq!(name_in_folder("Inbox\\Sub\\a.png", "inbox"), None);
+        assert_eq!(name_in_folder("Other\\a.png", "inbox"), None);
+        assert_eq!(name_in_folder("Inbox\\", "inbox"), None);
+        assert_eq!(name_in_folder("Inbox", "inbox"), None);
     }
 
     #[cfg(windows)]

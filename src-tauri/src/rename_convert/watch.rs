@@ -20,6 +20,10 @@ pub struct Rename {
     pub old: PathBuf,
     pub new: PathBuf,
     pub at: std::time::Instant,
+    /// Let through only because `old` is a watched folder: it may update that
+    /// folder's watch, but it never passed the rename permission, so it must
+    /// not convert anything.
+    pub watch_only: bool,
 }
 
 /// Folders where renames are machine noise, never a person converting a file:
@@ -582,12 +586,13 @@ mod platform {
                                 "rename {} -> {full}",
                                 old.display()
                             ));
-                            let watched_dir = crate::watch_folders::is_watched_path(&old);
-                            if watched_dir || (quick_filter(&rel) && admit(&full)) {
+                            let admitted = quick_filter(&rel) && admit(&full);
+                            if admitted || crate::watch_folders::is_watched_path(&old) {
                                 let _ = tx.send(Rename {
                                     old,
                                     new: PathBuf::from(full),
                                     at: std::time::Instant::now(),
+                                    watch_only: !admitted,
                                 });
                             }
                         }
