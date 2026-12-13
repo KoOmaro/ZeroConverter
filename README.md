@@ -29,7 +29,7 @@ Get the Windows installer from [Releases](https://github.com/ZeroFoundry/ZeroCon
 
 Once a day it looks on GitHub for a new version and tells you if there is one. Nothing is downloaded until you choose **Download and restart** in Settings › About, where you can also turn the check off.
 
-The installer is not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Each release lists the installer's SHA-256 so you can check it.
+The installer is not code-signed yet, so Windows SmartScreen may warn on first run ("More info" → "Run anyway"). Code signing through SignPath Foundation is being set up (see the [code signing policy](#code-signing-policy)). Each release lists the installer's SHA-256 so you can check it.
 
 ## Languages
 
@@ -121,6 +121,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\docs\scripts\verify-local.
 ```
 
 This checks the lockfile, the frontend build and layering, Rust formatting, Clippy, the Rust tests and runs a secret scan (Gitleaks).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Committers and reviewers: [Batuhan Malkoç](https://github.com/BatuhanMalkoc)
+- Approvers: [Batuhan Malkoç](https://github.com/BatuhanMalkoc)
+
+Only installers that this repository's GitHub Actions workflow builds from the public source code are signed, and each signed release is approved by hand.
+
+**Privacy policy.** ZeroConverter does not collect your files or any personal data and does not send them anywhere. It connects to the network only in these cases:
+
+- Once a day it asks GitHub whether a new version exists. You can turn this off in Settings › About. An update is downloaded only when you choose **Download and restart**.
+- The first time you convert a video, and only after you agree, it downloads FFmpeg from GitHub.
 
 ## Security and privacy
 
