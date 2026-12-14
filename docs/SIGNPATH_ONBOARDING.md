@@ -2,6 +2,8 @@
 
 This integration is for **test-certificate onboarding**. The existing production release process and Tauri update channel remain in place. A successful test does not authorize production signing or mean that the installed application and CLI are already Authenticode-signed.
 
+**Latest result:** the complete [hosted test 49324276679](https://github.com/zerofoundry/ZeroConverter/actions/runs/49324276679) passed on 2026-12-14, including Windows Authenticode verification and signed-artifact upload. The production certificate remains **CSR PENDING**.
+
 ## Verified account configuration (2026-12-14)
 
 - The `ZeroConverter [OSS]` organization invitation was accepted and the `CI builds` notification email was confirmed.
@@ -82,9 +84,43 @@ The only artifact is the unsigned ZIP `zeroconverter-unsigned-installer`, ID `16
 
 [Run 49316850653](https://github.com/zerofoundry/ZeroConverter/actions/runs/49316850653), on source commit `abefcbdb0170b45305a70aff87a25536d293df48`, successfully built and submitted the installer. [SignPath request 2ffdaa00-1130-4623-915b-f75d2969ae38](https://app.signpath.io/Web/75cca2e6-3be7-461e-ad4a-d9785daa4d4c/SigningRequests/2ffdaa00-1130-4623-915b-f75d2969ae38) completed at 15:17:09 UTC. Its verification record identifies the public repository, `main`, the exact commit, `.github/workflows/signpath-test.yml`, and this GitHub Actions run. The App-token blocker is resolved.
 
-The subsequent Windows Authenticode verification did not complete during the observed period. Its original `CurrentUser` Root import uses an API [documented to show an interactive Windows trust dialog](https://github.com/dotnet/runtime/issues/24160). There were no intermediate log markers, so the exact blocked native call was not established. The verifier now uses `LocalMachine` Root, adds progress markers, and has a five-minute workflow-step timeout. GitHub documents its Windows hosted VMs as administrators, and each standard job receives a fresh VM. The same hosted-only guard, certificate pin, required `Valid` status, timestamp, preservation of existing certificates, and `finally` cleanup remain. A forced job termination can interrupt `finally`; the disposable VM is the outer cleanup boundary. Never run this trust operation on a personal computer or persistent runner.
+The subsequent Windows Authenticode verification emitted no script output and was cancelled with the maintainer's approval after approximately 18 minutes 41 seconds. The signed GitHub artifact upload was skipped; this attempt did not establish successful hosted Authenticode verification. Its original `CurrentUser` Root import uses an API [documented to show an interactive Windows trust dialog](https://github.com/dotnet/runtime/issues/24160). There were no intermediate log markers, so the exact blocked native call was not established. The verifier now uses `LocalMachine` Root, adds progress markers, and has a five-minute workflow-step timeout. [GitHub documents](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#administrative-privileges) its Windows hosted VMs as administrators, and each standard job receives a fresh VM. The same hosted-only guard, certificate pin, required `Valid` status, timestamp, preservation of existing certificates, and `finally` cleanup remain. A forced job termination can interrupt `finally`; the disposable VM is the outer cleanup boundary. Never run this trust operation on a personal computer or persistent runner.
 
-The SignPath result is real signing evidence; it does not substitute for a successful hosted verification and signed-artifact upload. Those gates must pass in a subsequent run before reporting the whole workflow successful.
+That attempt established SignPath signing and origin evidence but did not complete the Windows verification gate. The subsequent successful run is recorded below.
+
+### Successful complete hosted test (2026-12-14)
+
+[PR #19](https://github.com/zerofoundry/ZeroConverter/pull/19) merged the reviewed headless-verification fix as commit `53fb2822694d62942b1c0702b5e6b1075c78648d`. Both [PR CI 49321904559](https://github.com/zerofoundry/ZeroConverter/actions/runs/49321904559) and [main CI 49324143494](https://github.com/zerofoundry/ZeroConverter/actions/runs/49324143494) passed, including all 15 mocked verifier regression cases.
+
+[Run 49324276679](https://github.com/zerofoundry/ZeroConverter/actions/runs/49324276679), attempt 1, built that exact main commit and completed successfully at **15:52:41 UTC**. Every step passed, including CLI version consistency, unsigned installer checks, SignPath signing, native Windows verification, and upload of one signed installer.
+
+[SignPath request 3f177b2a-f0c8-4531-951b-cc324d766d4a](https://app.signpath.io/Web/75cca2e6-3be7-461e-ad4a-d9785daa4d4c/SigningRequests/3f177b2a-f0c8-4531-951b-cc324d766d4a) is **Completed**. Its live verification record identifies the public repository, `main`, exact commit `53fb2822694d62942b1c0702b5e6b1075c78648d`, `.github/workflows/signpath-test.yml`, and this run/attempt. It used `test-signing`, `zeroconverter-installer-v1`, and the pinned Test certificate 2026.
+
+The [job log](https://github.com/zerofoundry/ZeroConverter/actions/runs/49324276679/job/151775723906) records an initial `UnknownError` before trusting the self-signed test certificate, followed by an exact SHA-256 certificate-pin match and final Authenticode **Valid**. The timestamp signer is `DigiCert SHA256 RSA4096 Timestamp Responder 2026 1`. The temporary certificate was removed and the store closed before the verified signer and file hash were reported. This native verification completed in less than one second.
+
+The signed file is `ZeroConverter_0.2.5_x64-setup.exe`, **16,230,528 bytes**. Its SHA-256 agrees between the GitHub verifier log and the enclosed file shown in SignPath:
+
+```text
+dd90c42df78b9f37a81742bb9a5b7a1a2f2eda4847cdecdf96e28d8bdea0b7ad
+```
+
+Archive evidence (these hashes are for ZIP wrappers, not the EXE):
+
+| Archive | Bytes | SHA-256 |
+|---|---:|---|
+| GitHub unsigned artifact `16776750112` / SignPath input | 16,201,969 | `47cb937edc06ceedfbbc87977571d5d31b1a4a2c3ab9ec73476902ab9de750a2` |
+| SignPath signed output ZIP | 16,208,691 | `e21aecf8cafa8d86ce84b6e8afc924ff86b1a202a7f13cc03fe3123dbab5ad87` |
+| [GitHub signed artifact `16775401317`](https://github.com/zerofoundry/ZeroConverter/actions/runs/49324276679/artifacts/16775401317) | 16,208,674 | `5ea0376147fe8390a20d61a195c71d7ca250416d534d2bbfc466e6f50a6aee91` |
+
+The final GitHub upload repackages the signed EXE, so its ZIP digest differs from the SignPath output ZIP. The signed EXE digest is the shared file-identity evidence. This is a test-certificate artifact for Foundation review; only its outer installer is signed. The current stable v0.2.5 release was rechecked afterward and retains the previously verified production-package digest below.
+
+**Next step:** send the successful run, signing-request and workflow links to SignPath Foundation in the existing application email thread and request its integration review and production certificate. Production signing and an installed old-to-new upgrade test remain pending.
+
+### Nonblocking organization-ruleset warning
+
+The connector reported that organization-level GitHub rulesets could not be loaded, then successfully submitted and completed the signing request. An authenticated organization API read confirmed `zerofoundry` uses the **Free** plan. [GitHub organization-level rulesets require Team or Enterprise](https://docs.github.com/en/organizations/managing-organization-settings/creating-rulesets-for-repositories-in-your-organization); this establishes a feature limitation consistent with the warning, although the connector log does not reveal its underlying HTTP response.
+
+This warning did not block the observed repository, branch, commit and build origin verification. It does not establish organization-level ruleset enforcement or review-policy auditing. No additional permissions or plan change was made.
 
 ## Preserve automatic updates during production migration
 
