@@ -29,7 +29,9 @@ GitHub's `upload-artifact` creates a ZIP. The XML selects exactly one `ZeroConve
 
 The test policy restricts the build source to the public repository, `main`, and the named workflow. It does not require a manual approval, as provisioned for test signing. The future production policy and its human approval process are separate.
 
-The official SignPath GitHub App is required when using **GitHub audit-log evaluation**. It is not a blanket prerequisite for this public-repository workflow's artifact-origin verification. Do not grant additional app permissions merely to satisfy an obsolete onboarding checklist; follow Foundation's requirements if it requests audit-log policies.
+The first hosted attempt with the pinned v3 action was rejected by the SignPath Pipeline Connector because it could not retrieve a GitHub App token. Before retrying, verify that the [official SignPath GitHub App](https://github.com/apps/signpath) is installed and active for `zerofoundry`, with repository access covering `ZeroConverter`. A subsequent authenticated GitHub API check confirmed that the SignPath App is not installed in `zerofoundry`. The generic SignPath documentation describes a no-App fallback, but that path did not succeed for this run. If the installation and repository access are already correct, ask Foundation to investigate the connector's token retrieval.
+
+The [public App permission record](https://api.github.com/apps/signpath), checked on 2026-12-14, requests read access to Actions, contents and metadata, plus write access to repository administration and organization administration. Selecting only `ZeroConverter` limits repository scope; it does not narrow the organization-level administration permission. The maintainer must review and approve this new access before installation. If that organization permission is not acceptable, ask Foundation for a supported alternative that preserves trusted origin verification. Do not bypass the requirement by relaxing the policy or silently downgrading the signing action.
 
 ## GitHub settings
 
@@ -41,16 +43,16 @@ Repository: `zerofoundry/ZeroConverter` → Settings → Secrets and variables �
 | Variable | `SIGNPATH_PROJECT_SLUG` | Configured: `ZeroConverter` |
 | Variable | `SIGNPATH_TEST_POLICY_SLUG` | Configured: `test-signing`; the workflow rejects another policy |
 | Variable | `SIGNPATH_TEST_CERTIFICATE_SHA256` | Configured to the certificate pin above |
-| Secret | `SIGNPATH_API_TOKEN` | **Still required:** the SignPath `CI builds` API token |
+| Secret | `SIGNPATH_API_TOKEN` | Configured in repository Actions secrets on 2026-12-14; never print or commit the value |
 
 The token belongs in the repository's **Actions secret**, not a variable, source file, PR comment, or chat. It must have the existing CI user's permission to submit to `test-signing`. If its one-time value is unavailable, the maintainer must regenerate it in the SignPath CI user page and save the new value in GitHub. Do not change the Tauri updater key.
 
 The artifact configuration slug is explicitly fixed to `zeroconverter-installer-v1`. The workflow validates required settings before building.
 
-## First hosted test
+## Run the hosted test
 
-1. Add the missing API token secret.
-2. Review PR #18 and wait for the checks on its current commit to pass. Merge the reviewed workflow into `main`; GitHub requires it on the default branch before `workflow_dispatch` can be used.
+1. Ensure the API token secret and all four repository variables are configured.
+2. Use a reviewed `main` commit with successful CI. [PR #18](https://github.com/zerofoundry/ZeroConverter/pull/18) merged the workflow into `main` on 2026-12-14. GitHub requires the workflow on the default branch before `workflow_dispatch` can be used.
 3. Open Actions → **SignPath test signing** → **Run workflow**, choose `main`.
 4. The GitHub-hosted Windows runner builds the CLI and NSIS installer from the same public source and uploads the unsigned installer.
 5. The official pinned SignPath action submits the artifact ID. SignPath verifies its origin using the project's trusted build system and origin policy.
@@ -59,6 +61,22 @@ The artifact configuration slug is explicitly fixed to `zeroconverter-installer-
 8. After a successful run, provide the repository/workflow link, signing-request link, and artifact-configuration details to SignPath Foundation for review. Wait for its production certificate before enabling production signing.
 
 A YAML/schema check and a successful ordinary CI run do **not** establish successful SignPath signing. That requires the hosted test above.
+
+### First hosted attempt (2026-12-14)
+
+[Run 49308957257](https://github.com/zerofoundry/ZeroConverter/actions/runs/49308957257) executed the reviewed merge commit [`cad7233f610fbeb2e0477601962c4fa2de526348`](https://github.com/zerofoundry/ZeroConverter/commit/cad7233f610fbeb2e0477601962c4fa2de526348).
+
+- **Passed:** required-settings preflight, CLI release build and version match, NSIS installer build, exact unsigned-installer check, and GitHub artifact upload.
+- **Blocked:** the signing submission returned HTTP 400 with `Failed to retrieve GitHub App token` and instructed that the official SignPath App be installed and not suspended.
+- **Not completed:** no signing-request ID was returned; signed-installer verification and signed-artifact upload were skipped. Successful signing and origin verification remain unproven.
+
+The reported GitHub App token is separate from the repository's `SIGNPATH_API_TOKEN`. This failure does not establish that the secret value is invalid or that it authenticated successfully.
+
+The only artifact is the unsigned ZIP `zeroconverter-unsigned-installer`, ID `16763822683`, size `16,200,385` bytes. Its **ZIP SHA-256, not the enclosed EXE's hash**, is:
+
+```text
+82f9d1ca7a9814ed5709d4db3b8f714d282ee91ea7b70be28a800c1797dfb102
+```
 
 ## Preserve automatic updates during production migration
 
