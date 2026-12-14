@@ -1,0 +1,119 @@
+# Manual-only SignPath Foundation test-certificate onboarding. No release or updater metadata is published.
+name: SignPath test signing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-and-test-sign:
+    if: github.repository == 'zerofoundry/ZeroConverter' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout the public source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check test-signing configuration
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_TEST_POLICY_SLUG: ${{ vars.SIGNPATH_TEST_POLICY_SLUG }}
+          SIGNPATH_TEST_CERTIFICATE_SHA256: ${{ vars.SIGNPATH_TEST_CERTIFICATE_SHA256 }}
+        run: |
+          foreach ($name in 'SIGNPATH_API_TOKEN', 'SIGNPATH_ORGANIZATION_ID', 'SIGNPATH_PROJECT_SLUG', 'SIGNPATH_TEST_POLICY_SLUG', 'SIGNPATH_TEST_CERTIFICATE_SHA256') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Required test-signing setting is missing: $name"
+            }
+          }
+          if ($env:SIGNPATH_TEST_POLICY_SLUG -cne 'test-signing') {
+            throw 'This workflow only permits the test-signing policy.'
+          }
+          if ($env:SIGNPATH_TEST_CERTIFICATE_SHA256 -notmatch '\A[0-9A-Fa-f]{64}\z') {
+            throw 'Test certificate SHA-256 must contain exactly 64 hexadecimal characters.'
+          }
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # pinned
+        with:
+          toolchain: '1.94.0'
+      - name: Install dependencies
+        run: npm ci
+      - name: Generate license inventory
+        run: node scripts/licenses.mjs
+      - name: Build CLI from the same source
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p zeroconverter-cli --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $metadata = cargo metadata --locked --format-version 1 --no-deps --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = Join-Path $metadata.target_directory 'release/zeroconverter.exe'
+          if (!(Test-Path -LiteralPath $binary)) { throw 'CLI binary missing' }
+          $versionJson = & $binary version --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = ($versionJson | ConvertFrom-Json).version
+          $expected = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($actual -ne $expected) { throw "CLI version $actual does not equal app version $expected" }
+          New-Item -ItemType Directory -Force src-tauri/cli | Out-Null
+          Copy-Item -LiteralPath $binary -Destination src-tauri/cli/zeroconverter.exe -Force
+      - name: Build unsigned Windows installer (not the release command)
+        run: npx tauri build --bundles nsis -- --locked
+      - name: Locate the exact unsigned installer
+        id: installer
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --format-version 1 --no-deps --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $conf = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $setup = Join-Path $metadata.target_directory "release/bundle/nsis/$($conf.productName)_$($conf.version)_x64-setup.exe"
+          if (!(Test-Path -LiteralPath $setup)) { throw "NSIS installer missing: $setup" }
+          $destination = Join-Path $env:RUNNER_TEMP 'signpath-input'
+          New-Item -ItemType Directory -Force $destination | Out-Null
+          Copy-Item -LiteralPath $setup -Destination $destination
+          $copied = Join-Path $destination (Split-Path $setup -Leaf)
+          $signature = Get-AuthenticodeSignature -LiteralPath $copied
+          if ($signature.Status -ne 'NotSigned') { throw "Expected unsigned build, found $($signature.Status)" }
+          "file=$copied" >> $env:GITHUB_OUTPUT
+      # SignPath receives the GitHub-hosted-runner artifact and verifies its build origin.
+      # GitHub upload-artifact wraps it in a ZIP: use a ZIP-root artifact configuration
+      # with one nested PE installer, rather than a standalone EXE configuration.
+      - name: Upload installer for SignPath
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zeroconverter-unsigned-installer
+          path: ${{ steps.installer.outputs.file }}
+          if-no-files-found: error
+      - name: Request test-certificate signing
+        id: signing
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: zeroconverter-installer-v1
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Verify signed installer (test certificate, not production)
+        shell: pwsh
+        env:
+          UNSIGNED_INSTALLER: ${{ steps.installer.outputs.file }}
+          SIGNPATH_TEST_CERTIFICATE_SHA256: ${{ vars.SIGNPATH_TEST_CERTIFICATE_SHA256 }}
+        run: |
+          ./scripts/verify-signpath-test.ps1 -SignedDirectory signed -UnsignedInstaller $env:UNSIGNED_INSTALLER -ExpectedCertificateSha256 $env:SIGNPATH_TEST_CERTIFICATE_SHA256
+      - name: Upload signed test installer for inspection
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zeroconverter-test-signed-installer
+          path: signed/
+          if-no-files-found: error
