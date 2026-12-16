@@ -102,4 +102,4 @@ If assets were unavailable at publication, or publication used a workflow's `GIT
 
 ## Secret scanning
 
-Gitleaks runs on pushes to any branch and on pull requests. It scans the history reachable from the checked-out commit, including merge diffs, using the repository's `.gitleaks.toml` and `.gitleaksignore`. The download page bot runs the same scan before pushing. To reproduce locally with Gitleaks 8.30.1 and a full checkout, run `gitleaks git --redact --log-opts="HEAD --diff-merges=first-parent" .`.
+Gitleaks runs on pushes to any branch and on pull requests. It scans the history reachable from the checked-out commit, including merge diffs, using the repository's `.gitleaks.toml` and `.gitleaksignore`. The GitHub Actions `scan` check is required on `main`. The download page bot runs Gitleaks on a temporary branch and pushes the same commit to `main` only after it passes. To reproduce locally with Gitleaks 8.30.1 and a full checkout, run `gitleaks git --redact --log-opts="HEAD --diff-merges=first-parent" .`.
