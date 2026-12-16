@@ -93,3 +93,9 @@ Provide a concise rationale, changed-file list, the command/output summary (not 
 ## Sensitive assets and security issues
 
 Never attach proprietary customer files, personal paths, API keys or large binary test fixtures to public issues. Use a reproducible minimal synthetic input. For a suspected vulnerability, see [SECURITY.md](SECURITY.md); do not publicly disclose exploit details.
+
+## Download page after a release
+
+Upload the Windows x64 installer and CLI zip before publishing a stable GitHub release. **Sync download page** reads GitHub's latest stable release, downloads both files without running them and checks their SHA-256 digests. It updates the static fallback in `docs/index.html` on `main` and requests a Pages build. A failed verification leaves the previous fallback intact.
+
+If assets were unavailable at publication, or publication used a workflow's `GITHUB_TOKEN`, run **Actions → Sync download page → Run workflow** on `main` after the release is complete. Check the Pages deployment separately. Run the offline tests with `node --test scripts/sync-downloads.test.mjs`.

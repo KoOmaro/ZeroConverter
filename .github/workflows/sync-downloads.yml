@@ -1,0 +1,42 @@
+name: Sync download page
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency: sync-download-page
+
+jobs:
+  sync:
+    if: github.repository == 'zerofoundry/ZeroConverter' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: node --test scripts/sync-downloads.test.mjs
+      - run: node scripts/sync-downloads.mjs
+      - name: Commit verified fallback to main
+        run: |
+          git diff --check
+          if ! git diff --quiet -- docs/index.html; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'docs: sync download page with latest verified release' -- docs/index.html
+            git push origin HEAD:main
+          fi
+      # GITHUB_TOKEN pushes do not trigger branch-based Pages builds.
+      # Also rebuild on a retry after a successful push and failed deployment.
+      - name: Request Pages build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
