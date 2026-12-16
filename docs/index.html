@@ -44,7 +44,7 @@
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
           </svg>
         </button>
-        <a class="btn btn-primary btn-sm" data-download-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.3/ZeroConverter_0.2.3_x64-setup.exe">
+        <a class="btn btn-primary btn-sm" data-download-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.5/ZeroConverter_0.2.5_x64-setup.exe">
           Download
         </a>
       </div>
@@ -54,9 +54,9 @@
   <main>
     <section class="hero">
       <div class="container">
-        <a class="release-pill" data-release-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/tag/v0.2.3" target="_blank" rel="noopener">
+        <a class="release-pill" data-release-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/tag/v0.2.5" target="_blank" rel="noopener">
           <span class="release-dot" aria-hidden="true"></span>
-          <span data-version-label>v0.2.3</span>
+          <span data-version-label>v0.2.5</span>
           <span>· Windows 10/11 x64 · MIT Open Source</span>
         </a>
 
@@ -68,14 +68,14 @@
         </p>
 
         <div class="hero-cta">
-          <a class="btn btn-primary" data-download-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.3/ZeroConverter_0.2.3_x64-setup.exe">
+          <a class="btn btn-primary" data-download-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.5/ZeroConverter_0.2.5_x64-setup.exe">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
               <line x1="12" y1="15" x2="12" y2="3"></line>
             </svg>
             <span>Download for Windows</span>
-            <span class="mono" style="font-size:11.5px;opacity:0.85;" data-version-label>v0.2.3</span>
+            <span class="mono" style="font-size:11.5px;opacity:0.85;" data-version-label>v0.2.5</span>
           </a>
           <a class="btn btn-secondary" href="https://github.com/ZeroFoundry/ZeroConverter" target="_blank" rel="noopener">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -366,10 +366,10 @@
               Windows 10 and 11 (x64). Installs for your user account with no admin rights.
             </p>
             <div class="download-actions">
-              <a class="btn btn-primary" data-download-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.3/ZeroConverter_0.2.3_x64-setup.exe">
-                <span>Download Installer (<span data-version-label>v0.2.3</span>)</span>
+              <a class="btn btn-primary" data-download-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.5/ZeroConverter_0.2.5_x64-setup.exe">
+                <span>Download Installer (<span data-version-label>v0.2.5</span>)</span>
               </a>
-              <a class="btn btn-secondary" data-cli-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.3/zeroconverter-cli_0.2.3_x64.zip">
+              <a class="btn btn-secondary" data-cli-link href="https://github.com/ZeroFoundry/ZeroConverter/releases/download/v0.2.5/zeroconverter-cli_0.2.5_x64.zip">
                 Standalone CLI (.zip)
               </a>
               <a class="btn btn-secondary" href="https://discord.gg/TuhHrvcufe" target="_blank" rel="noopener">
@@ -383,7 +383,7 @@
               <span>Installer SHA-256</span>
               <button type="button" class="copy-mini" id="copy-sha">Copy</button>
             </div>
-            <code class="checksum-value" id="installer-sha">70d1e198a0378be1315a9f9b1318ce748735e4984d07f3c17453667f8ef0a331</code>
+            <code class="checksum-value" id="installer-sha">c240bb7c8dc9a922ccfa8968104f2324b48d6a346353875dfce9dde8329f5a13</code>
             <p class="smartscreen-note">
               Not code-signed yet. Click <strong>More info → Run anyway</strong> if SmartScreen warns. In-app updates are signed. Code signing through SignPath Foundation is being set up: <a href="https://github.com/ZeroFoundry/ZeroConverter#code-signing-policy" target="_blank" rel="noopener">Code signing policy</a>.
             </p>
@@ -469,25 +469,21 @@
       fetch("https://api.github.com/repos/zerofoundry/ZeroConverter/releases/latest")
         .then((r) => (r.ok ? r.json() : null))
         .then((rel) => {
-          if (!rel || !rel.tag_name) return;
-          const version = rel.tag_name;
-          document.querySelectorAll("[data-version-label]").forEach((el) => { el.textContent = version; });
-          const relLink = document.querySelector("[data-release-link]");
-          if (relLink && rel.html_url) relLink.href = rel.html_url;
+          if (!rel?.tag_name || !rel.html_url || !Array.isArray(rel.assets)) return;
+          const version = rel.tag_name.replace(/^v/, "");
+          const setup = rel.assets.find((a) => a.name === `ZeroConverter_${version}_x64-setup.exe`);
+          const sha = setup?.digest?.match(/^sha256:([a-fA-F0-9]{64})$/);
+          if (!setup?.browser_download_url || !sha) return;
 
-          const assets = Array.isArray(rel.assets) ? rel.assets : [];
-          const setup = assets.find((a) => /_x64-setup\.exe$/i.test(a.name));
-          const cli = assets.find((a) => /cli_.*_x64\.zip$/i.test(a.name));
-          if (setup?.browser_download_url) {
-            document.querySelectorAll("[data-download-link]").forEach((el) => { el.href = setup.browser_download_url; });
-          }
-          if (cli?.browser_download_url) {
-            document.querySelectorAll("[data-cli-link]").forEach((el) => { el.href = cli.browser_download_url; });
-          }
-          if (typeof rel.body === "string") {
-            const m = rel.body.match(/([a-f0-9]{64})\s+ZeroConverter_[^\s]+setup\.exe/i);
-            if (m) document.getElementById("installer-sha").textContent = m[1];
-          }
+          const cli = rel.assets.find((a) => a.name === `zeroconverter-cli_${version}_x64.zip`);
+          document.querySelectorAll("[data-download-link]").forEach((el) => { el.href = setup.browser_download_url; });
+          document.querySelectorAll("[data-version-label]").forEach((el) => { el.textContent = rel.tag_name; });
+          document.querySelector("[data-release-link]").href = rel.html_url;
+          document.getElementById("installer-sha").textContent = sha[1].toLowerCase();
+          document.querySelectorAll("[data-cli-link]").forEach((el) => {
+            if (cli?.browser_download_url) el.href = cli.browser_download_url;
+            else el.remove();
+          });
         })
         .catch(() => {});
 
